@@ -191,8 +191,11 @@ class NoiseChannelEncryption {
      * Verify key commitment matches our derived key
      */
     fun verifyKeyCommitment(channel: String, commitment: String): Boolean {
-        val ourCommitment = calculateKeyCommitment(channel)
-        return ourCommitment?.lowercase() == commitment.lowercase()
+        val ourCommitment = calculateKeyCommitment(channel) ?: return false
+        return java.security.MessageDigest.isEqual(
+            ourCommitment.lowercase().toByteArray(Charsets.UTF_8),
+            commitment.lowercase().toByteArray(Charsets.UTF_8)
+        )
     }
     
     // MARK: - Channel Key Sharing

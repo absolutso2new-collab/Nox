@@ -544,6 +544,33 @@ class ChatViewModel @Inject constructor(
     fun approveLegacyPrivateMedia(requestId: String) = mediaSendingManager.approveLegacyPrivateMedia(requestId)
     fun cancelLegacyPrivateMedia(requestId: String) = mediaSendingManager.cancelLegacyPrivateMedia(requestId)
 
+    /**
+     * Permanently deletes a message (and securely wipes any local media file).
+     * When [forEveryone] is true, broadcasts a signed delete control packet to LAN peers.
+     */
+    fun deleteMessage(message: BitchatMessage, forEveryone: Boolean) {
+        val targetId = message.id
+        messageManager.removeMessageById(targetId)
+        message.wireMessageID?.let { wireId ->
+            if (wireId != targetId) messageManager.removeMessageById(wireId)
+        }
+        if (message.type != com.bitchat.android.model.BitchatMessageType.Message) {
+            val path = message.content.trim()
+            if (path.isNotBlank()) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    com.bitchat.android.features.file.FileUtils.deleteStoredMediaPaths(
+                        getApplication(),
+                        listOf(path)
+                    )
+                }
+            }
+        }
+        if (forEveryone) {
+            val payload = "NOX_DEL:${message.id}:${message.wireMessageID.orEmpty()}".toByteArray(Charsets.UTF_8)
+            com.bitchat.android.lan.NoxLanEngine.getInstance(getApplication()).broadcastControlPacket(payload)
+        }
+    }
+
     // MARK: - Identity & Verification
     fun getCurrentNpub(): String? = try {
         NostrIdentityBridge.getCurrentNostrIdentity(getApplication())?.npub
@@ -894,6 +921,45 @@ class ChatViewModel @Inject constructor(
 
     // MARK: - Emergency Clear (Fail-closed SandboxWipe + fresh process restart)
     fun panicClearAllData() {
+        runCatching { com.bitchat.android.lan.NoxLanEngine.getInstance(getApplication()).stop() }
         panicClear.launch()
+    }
+
+    init {
+        viewModelScope.launch(Dispatchers.IO) {
+            val app = getApplication<android.app.Application>()
+            val incomingDir = java.io.File(app.filesDir, "files/incoming")
+            val lan = com.bitchat.android.lan.NoxLanEngine.getInstance(app)
+            lan.start(
+                displayName = state.getNicknameValue().ifBlank { "Nox" },
+                peerId = runCatching { myPeerID }.getOrDefault(""),
+                incomingDir = incomingDir,
+                onFileReceived = { file ->
+                    viewModelScope.launch(Dispatchers.Main) {
+                        val mime = com.bitchat.android.features.file.FileUtils.getMimeTypeFromExtension(file.name)
+                        val type = com.bitchat.android.features.file.FileUtils.messageTypeForMime(mime)
+                        val msg = BitchatMessage(
+                            sender = "Wi-Fi LAN",
+                            content = file.absolutePath,
+                            type = type,
+                            timestamp = java.util.Date(),
+                            isRelay = false
+                        )
+                        messageManager.addMessage(msg)
+                    }
+                },
+                onControlPacket = { bytes ->
+                    val text = bytes.toString(Charsets.UTF_8)
+                    if (text.startsWith("NOX_DEL:")) {
+                        val parts = text.removePrefix("NOX_DEL:").split(":")
+                        viewModelScope.launch(Dispatchers.Main) {
+                            parts.filter { it.isNotBlank() }.forEach { id ->
+                                messageManager.removeMessageById(id)
+                            }
+                        }
+                    }
+                }
+            )
+        }
     }
 }

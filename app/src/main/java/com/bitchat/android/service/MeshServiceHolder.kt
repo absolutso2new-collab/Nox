@@ -184,7 +184,9 @@ object MeshServiceHolder {
                     val created = BluetoothMeshService(context.applicationContext)
                     android.util.Log.i(TAG, "Created new BluetoothMeshService (replacement)")
                     meshService = created
+                    val prevUnified = unifiedMeshService
                     unifiedMeshService = null
+                    try { prevUnified?.shutdown() } catch (_: Exception) { }
                     created
                 }
             } catch (e: Exception) {
@@ -242,8 +244,10 @@ object MeshServiceHolder {
             sharedGossipSyncManager = null
             activeGossipOwners.clear()
             val previousMesh = meshService
+            val previousUnified = unifiedMeshService
             meshService = null
             unifiedMeshService = null
+            try { previousUnified?.shutdown() } catch (_: Exception) { }
             previousMesh
         }
         oldMesh?.let(::dispose)
@@ -281,8 +285,10 @@ object MeshServiceHolder {
                 return
             }
             val current = meshService
+            val currentUnified = unifiedMeshService
             meshService = null
             unifiedMeshService = null
+            try { currentUnified?.shutdown() } catch (_: Exception) { }
             current
         }
         try { oldBluetooth?.stopForPanic() } catch (_: Exception) { }

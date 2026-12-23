@@ -326,9 +326,9 @@ internal object PowerProfileResolver {
                     continuousScan = false
                 )
             mode == PowerManager.PowerMode.PERFORMANCE ->
-                PowerManager.BleSchedule(Long.MAX_VALUE, 0L, true)
+                PowerManager.BleSchedule(6_000L, 4_000L, false)
             mode == PowerManager.PowerMode.BALANCED ->
-                PowerManager.BleSchedule(8_000L, 2_000L, false)
+                PowerManager.BleSchedule(4_000L, 6_000L, false)
             mode == PowerManager.PowerMode.POWER_SAVER ->
                 PowerManager.BleSchedule(2_000L, 28_000L, false)
             else ->

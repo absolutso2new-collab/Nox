@@ -12,65 +12,94 @@ import java.io.FileOutputStream
 import java.io.InputStream
 
 object ImageUtils {
-    fun downscaleAndSaveToAppFiles(context: Context, uri: Uri, maxDim: Int = 512, quality: Int = 85): String? {
+    fun downscaleAndSaveToAppFiles(context: Context, uri: Uri, maxDim: Int = 1600, quality: Int = 88): String? {
+        var original: Bitmap? = null
+        var oriented: Bitmap? = null
+        var scaled: Bitmap? = null
         return try {
             val resolver = context.contentResolver
             val exifRotation = resolver.openInputStream(uri)?.use { getRotationDegreesFromExif(it) } ?: 0
 
-            // Reopen for decode as the previous stream is consumed
-            val input = resolver.openInputStream(uri) ?: return null
-            val original = BitmapFactory.decodeStream(input)
-            input.close()
-            original ?: return null
+            // Pass 1: read bounds only (zero pixel allocation, prevents OOM on 50MP cameras)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return null
+            val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
 
-            val oriented = if (exifRotation != 0) rotateBitmap(original, exifRotation) else original
+            // Pass 2: decode sampled bitmap
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            original = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) } ?: return null
+            oriented = if (exifRotation != 0) rotateBitmap(original, exifRotation) else original
 
             val w = oriented.width
             val h = oriented.height
             val scale = (maxOf(w, h).toFloat() / maxDim.toFloat()).coerceAtLeast(1f)
             val newW = (w / scale).toInt().coerceAtLeast(1)
             val newH = (h / scale).toInt().coerceAtLeast(1)
-            val scaled = if (scale > 1f) Bitmap.createScaledBitmap(oriented, newW, newH, true) else oriented
+            scaled = if (scale > 1f) Bitmap.createScaledBitmap(oriented, newW, newH, true) else oriented
             val dir = File(context.filesDir, "images/outgoing").apply { mkdirs() }
             val outFile = File(dir, "img_${System.currentTimeMillis()}.jpg")
             FileOutputStream(outFile).use { fos ->
                 scaled.compress(Bitmap.CompressFormat.JPEG, quality, fos)
             }
-            // The chat bubble can take its final shape before it decodes a single pixel.
             rememberImageBounds(outFile.absolutePath, scaled.width, scaled.height)
-            try { if (oriented !== original) original.recycle() } catch (_: Exception) {}
-            try { if (scaled !== oriented) oriented.recycle() } catch (_: Exception) {}
             outFile.absolutePath
         } catch (e: Exception) {
             null
+        } finally {
+            runCatching { if (scaled != null && scaled !== oriented) scaled.recycle() }
+            runCatching { if (oriented != null && oriented !== original) oriented.recycle() }
+            runCatching { original?.recycle() }
         }
     }
 
-    fun downscalePathAndSaveToAppFiles(context: Context, path: String, maxDim: Int = 512, quality: Int = 85): String? {
+    fun downscalePathAndSaveToAppFiles(context: Context, path: String, maxDim: Int = 1600, quality: Int = 88): String? {
+        var original: Bitmap? = null
+        var oriented: Bitmap? = null
+        var scaled: Bitmap? = null
         return try {
-            val original = BitmapFactory.decodeFile(path) ?: return null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sampleSize
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            original = BitmapFactory.decodeFile(path, decodeOpts) ?: return null
             val exifRotation = getRotationDegreesFromExif(path)
-            val oriented = if (exifRotation != 0) rotateBitmap(original, exifRotation) else original
+            oriented = if (exifRotation != 0) rotateBitmap(original, exifRotation) else original
 
             val w = oriented.width
             val h = oriented.height
             val scale = (maxOf(w, h).toFloat() / maxDim.toFloat()).coerceAtLeast(1f)
             val newW = (w / scale).toInt().coerceAtLeast(1)
             val newH = (h / scale).toInt().coerceAtLeast(1)
-            val scaled = if (scale > 1f) Bitmap.createScaledBitmap(oriented, newW, newH, true) else oriented
+            scaled = if (scale > 1f) Bitmap.createScaledBitmap(oriented, newW, newH, true) else oriented
             val dir = File(context.filesDir, "images/outgoing").apply { mkdirs() }
             val outFile = File(dir, "img_${System.currentTimeMillis()}.jpg")
             FileOutputStream(outFile).use { fos ->
                 scaled.compress(Bitmap.CompressFormat.JPEG, quality, fos)
             }
-            // The chat bubble can take its final shape before it decodes a single pixel.
             rememberImageBounds(outFile.absolutePath, scaled.width, scaled.height)
-            try { if (oriented !== original) original.recycle() } catch (_: Exception) {}
-            try { if (scaled !== oriented) oriented.recycle() } catch (_: Exception) {}
             outFile.absolutePath
         } catch (e: Exception) {
             null
+        } finally {
+            runCatching { if (scaled != null && scaled !== oriented) scaled.recycle() }
+            runCatching { if (oriented != null && oriented !== original) oriented.recycle() }
+            runCatching { original?.recycle() }
         }
+    }
+
+    private fun calculateInSampleSize(rawW: Int, rawH: Int, maxDim: Int): Int {
+        var sample = 1
+        if (rawW <= 0 || rawH <= 0) return 1
+        while ((rawW / sample) > maxDim * 2 || (rawH / sample) > maxDim * 2) {
+            sample *= 2
+        }
+        return sample
     }
 
     /** Cache key for decoded chat image thumbnails. `reqHeight == 0` denotes aspect-derived height. */

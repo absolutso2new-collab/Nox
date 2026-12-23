@@ -540,6 +540,7 @@ class NoiseSession(
                 
                 // Mark nonce as seen in-place under cipherLock after successful decryption
                 highestReceivedNonce = markNonceAsSeenInPlace(extractedNonce, highestReceivedNonce, replayWindow)
+                messagesReceived++
 
                 // Log high nonce values that might indicate issues
                 if (extractedNonce > HIGH_NONCE_WARNING_THRESHOLD) {

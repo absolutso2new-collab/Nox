@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Soft Paper night page colour, shown before Compose draws its first frame. -->
-    <color name="paper">#FF121110</color>
+    <!-- True AMOLED black shown before Compose draws its first frame. -->
+    <color name="paper">#FF000000</color>
     <!-- Backing for the launcher mark on the system splash: its white glyph needs the icon's own
          black tile, or it disappears against paper. -->
     <color name="splash_icon_background">#FF000000</color>

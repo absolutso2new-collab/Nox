@@ -1024,6 +1024,25 @@ object AppStateStore {
         )
     }
 
+    fun removePublicOrChannelMessage(messageID: String) {
+        synchronized(this) {
+            val curPublic = _publicMessages.value
+            if (curPublic.any { it.id == messageID || it.wireMessageID == messageID }) {
+                _publicMessages.value = curPublic.filterNot { it.id == messageID || it.wireMessageID == messageID }
+            }
+            val curChannels = _channelMessages.value
+            var changed = false
+            val updatedChannels = curChannels.mapValues { (_, list) ->
+                val filtered = list.filterNot { it.id == messageID || it.wireMessageID == messageID }
+                if (filtered.size != list.size) changed = true
+                filtered
+            }
+            if (changed) {
+                _channelMessages.value = updatedChannels
+            }
+        }
+    }
+
     fun removePrivateMessage(messageID: String) {
         synchronized(this) {
             val updated = _privateMessages.value.toMutableMap()

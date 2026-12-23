@@ -17,9 +17,9 @@ import kotlin.math.max
 import kotlin.math.min
 
 object VoiceWaveformCache {
-    private val map = ConcurrentHashMap<String, FloatArray>()
-    fun put(path: String, samples: FloatArray) { map[path] = samples }
-    fun get(path: String): FloatArray? = map[path]
+    private val cache = android.util.LruCache<String, FloatArray>(256)
+    fun put(path: String, samples: FloatArray) { cache.put(path, samples) }
+    fun get(path: String): FloatArray? = cache.get(path)
 }
 
 fun normalizeAmplitudeSample(amp: Int): Float {
@@ -56,103 +56,103 @@ object AudioWaveformExtractor {
 
     private fun extract(path: String, sampleCount: Int): FloatArray? {
         val extractor = MediaExtractor()
-        extractor.setDataSource(path)
-        val trackIndex = (0 until extractor.trackCount).firstOrNull { idx ->
-            val fmt = extractor.getTrackFormat(idx)
-            val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
-            mime.startsWith("audio/")
-        } ?: return null
-        extractor.selectTrack(trackIndex)
-        val format = extractor.getTrackFormat(trackIndex)
-        val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
-        val codec = MediaCodec.createDecoderByType(mime)
-        codec.configure(format, null, null, 0)
-        codec.start()
+        var codec: MediaCodec? = null
+        try {
+            extractor.setDataSource(path)
+            val trackIndex = (0 until extractor.trackCount).firstOrNull { idx ->
+                val fmt = extractor.getTrackFormat(idx)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
+                mime.startsWith("audio/")
+            } ?: return null
+            extractor.selectTrack(trackIndex)
+            val format = extractor.getTrackFormat(trackIndex)
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
+            val activeCodec = MediaCodec.createDecoderByType(mime)
+            codec = activeCodec
+            activeCodec.configure(format, null, null, 0)
+            activeCodec.start()
 
-        val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else 0L
-        val desiredBins = sampleCount.coerceAtLeast(32)
-        val bins = FloatArray(desiredBins) { 0f }
-        val counts = IntArray(desiredBins) { 0 }
+            val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else 0L
+            val desiredBins = sampleCount.coerceAtLeast(32)
+            val bins = FloatArray(desiredBins) { 0f }
+            val counts = IntArray(desiredBins) { 0 }
 
-        val inBuffers = codec.inputBuffers
-        val outInfo = MediaCodec.BufferInfo()
-
-        var sawEOS = false
-        while (!sawEOS) {
-            // Queue input
-            val inIndex = codec.dequeueInputBuffer(10_000)
-            if (inIndex >= 0) {
-                val buffer = codec.getInputBuffer(inIndex) ?: inBuffers[inIndex]
-                val sampleSize = extractor.readSampleData(buffer, 0)
-                if (sampleSize < 0) {
-                    codec.queueInputBuffer(inIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                } else {
-                    val presentationTimeUs = extractor.sampleTime
-                    codec.queueInputBuffer(inIndex, 0, sampleSize, presentationTimeUs, 0)
-                    extractor.advance()
-                }
-            }
-
-            // Dequeue output
-            var outIndex = codec.dequeueOutputBuffer(outInfo, 10_000)
-            while (outIndex >= 0) {
-                val outBuf = codec.getOutputBuffer(outIndex)
-                if (outBuf != null && outInfo.size > 0) {
-                    outBuf.order(ByteOrder.LITTLE_ENDIAN)
-                    val shortCount = outInfo.size / 2
-                    val shorts = ShortArray(shortCount)
-                    outBuf.asShortBuffer().get(shorts)
-
-                    // Map this buffer to bins using timestamp range
-                    val startUs = outInfo.presentationTimeUs
-                    val endUs = startUs + bufferDurationUs(format, outInfo.size)
-                    val startBin = binForTime(startUs, durationUs, desiredBins)
-                    val endBin = binForTime(endUs, durationUs, desiredBins).coerceAtMost(desiredBins - 1)
-
-                    var idx = 0
-                    for (bin in startBin..endBin) {
-                        // aggregate portion of buffer to this bin
-                        val window = shorts.size / max(1, (endBin - startBin + 1))
-                        val begin = idx
-                        val finish = min(shorts.size, idx + window)
-                        var acc = 0.0
-                        var cnt = 0
-                        for (i in begin until finish) {
-                            acc += abs(shorts[i].toInt())
-                            cnt += 1
+            val outInfo = MediaCodec.BufferInfo()
+            var sawEOS = false
+            while (!sawEOS) {
+                val inIndex = activeCodec.dequeueInputBuffer(10_000)
+                if (inIndex >= 0) {
+                    val buffer = activeCodec.getInputBuffer(inIndex)
+                    if (buffer != null) {
+                        val sampleSize = extractor.readSampleData(buffer, 0)
+                        if (sampleSize < 0) {
+                            activeCodec.queueInputBuffer(inIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        } else {
+                            val presentationTimeUs = extractor.sampleTime
+                            activeCodec.queueInputBuffer(inIndex, 0, sampleSize, presentationTimeUs, 0)
+                            extractor.advance()
                         }
-                        val avg = if (cnt > 0) (acc / cnt) else 0.0
-                        val norm = (avg / 32768.0).coerceIn(0.0, 1.0).toFloat()
-                        bins[bin] = max(bins[bin], norm)
-                        counts[bin] += 1
-                        idx += window
                     }
                 }
-                codec.releaseOutputBuffer(outIndex, false)
-                outIndex = codec.dequeueOutputBuffer(outInfo, 0)
+
+                var outIndex = activeCodec.dequeueOutputBuffer(outInfo, 10_000)
+                while (outIndex >= 0) {
+                    val outBuf = activeCodec.getOutputBuffer(outIndex)
+                    if (outBuf != null && outInfo.size > 0) {
+                        outBuf.position(outInfo.offset)
+                        outBuf.limit(outInfo.offset + outInfo.size)
+                        outBuf.order(ByteOrder.LITTLE_ENDIAN)
+                        val shortCount = outInfo.size / 2
+                        val shorts = ShortArray(shortCount)
+                        outBuf.asShortBuffer().get(shorts)
+
+                        val startUs = outInfo.presentationTimeUs
+                        val endUs = startUs + bufferDurationUs(format, outInfo.size)
+                        val startBin = binForTime(startUs, durationUs, desiredBins)
+                        val endBin = binForTime(endUs, durationUs, desiredBins).coerceAtMost(desiredBins - 1)
+
+                        var idx = 0
+                        for (bin in startBin..endBin) {
+                            val window = shorts.size / max(1, (endBin - startBin + 1))
+                            val begin = idx
+                            val finish = min(shorts.size, idx + window)
+                            var acc = 0.0
+                            var cnt = 0
+                            for (i in begin until finish) {
+                                acc += abs(shorts[i].toInt())
+                                cnt += 1
+                            }
+                            val avg = if (cnt > 0) (acc / cnt) else 0.0
+                            val norm = (avg / 32768.0).coerceIn(0.0, 1.0).toFloat()
+                            bins[bin] = max(bins[bin], norm)
+                            counts[bin] += 1
+                            idx += window
+                        }
+                    }
+                    activeCodec.releaseOutputBuffer(outIndex, false)
+                    outIndex = activeCodec.dequeueOutputBuffer(outInfo, 0)
+                }
+
+                if (outInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                    sawEOS = true
+                }
             }
 
-            if (outInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
-                sawEOS = true
+            var maxVal = 0f
+            for (i in bins.indices) {
+                if (counts[i] == 0) continue
+                maxVal = max(maxVal, bins[i])
             }
+            if (maxVal <= 0f) maxVal = 1f
+            for (i in bins.indices) {
+                bins[i] = (bins[i] / maxVal).coerceIn(0f, 1f)
+            }
+            return bins
+        } finally {
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            runCatching { extractor.release() }
         }
-
-        codec.stop()
-        codec.release()
-        extractor.release()
-
-        // Smooth + normalize
-        var maxVal = 0f
-        for (i in bins.indices) {
-            if (counts[i] == 0) continue
-            maxVal = max(maxVal, bins[i])
-        }
-        if (maxVal <= 0f) maxVal = 1f
-        for (i in bins.indices) {
-            bins[i] = (bins[i] / maxVal).coerceIn(0f, 1f)
-        }
-
-        return bins
     }
 
     private fun bufferDurationUs(format: MediaFormat, bytes: Int): Long {

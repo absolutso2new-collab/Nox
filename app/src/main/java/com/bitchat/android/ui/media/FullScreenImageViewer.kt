@@ -128,11 +128,29 @@ fun FullScreenImageViewer(imagePaths: List<String>, initialIndex: Int = 0, onClo
                         }
                 ) { page ->
                     val currentPath = imagePaths[page]
-                    val bmp = remember(currentPath) { try { android.graphics.BitmapFactory.decodeFile(currentPath) } catch (_: Exception) { null } }
+                    val bmpState = androidx.compose.runtime.produceState<android.graphics.Bitmap?>(initialValue = null, key1 = currentPath) {
+                        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            runCatching {
+                                val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                android.graphics.BitmapFactory.decodeFile(currentPath, opts)
+                                var sample = 1
+                                val maxSide = 2048
+                                while (opts.outWidth / sample > maxSide || opts.outHeight / sample > maxSide) {
+                                    sample *= 2
+                                }
+                                android.graphics.BitmapFactory.decodeFile(
+                                    currentPath,
+                                    android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+                                )
+                            }.getOrNull()
+                        }
+                    }
+                    val bmp = bmpState.value
+                    val imageBitmap = remember(bmp) { bmp?.asImageBitmap() }
 
-                    bmp?.let {
+                    imageBitmap?.let {
                         Image(
-                            bitmap = it.asImageBitmap(),
+                            bitmap = it,
                             contentDescription = stringResource(R.string.cd_image_index_of, page + 1, imagePaths.size),
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Fit

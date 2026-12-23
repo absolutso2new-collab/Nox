@@ -23,10 +23,10 @@ class ChannelManager(
 ) {
     
     // Channel encryption and security
-    private val channelKeys = mutableMapOf<String, SecretKeySpec>()
-    private val channelPasswords = mutableMapOf<String, String>()
-    private val channelKeyCommitments = mutableMapOf<String, String>()
-    private val retentionEnabledChannels = mutableSetOf<String>()
+    private val channelKeys = java.util.concurrent.ConcurrentHashMap<String, SecretKeySpec>()
+    private val channelPasswords = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val channelKeyCommitments = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val retentionEnabledChannels = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>())
     
     // MARK: - Channel Lifecycle
     

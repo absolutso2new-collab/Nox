@@ -51,7 +51,7 @@ class PrivateChatManager(
     private val fingerprintManager = PeerFingerprintManager.getInstance()
 
     // Track received private messages that need read receipts
-    private val unreadReceivedMessages = mutableMapOf<String, MutableList<BitchatMessage>>()
+    private val unreadReceivedMessages = java.util.concurrent.ConcurrentHashMap<String, MutableList<BitchatMessage>>()
 
     // MARK: - Private Chat Lifecycle
 

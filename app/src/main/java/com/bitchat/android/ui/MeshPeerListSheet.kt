@@ -331,6 +331,7 @@ fun MeshPeerListSheet(
                 }
                 itemsIndexed(
                     items = shownBridged,
+                    key = { idx, p -> "bridged:$idx:${p.hashCode()}" },
                     contentType = { _, _ -> "bridged" }
                 ) { index, participant ->
                     NetworkCardRow(isFirst = index == 0, isLast = index == shownBridged.lastIndex) {

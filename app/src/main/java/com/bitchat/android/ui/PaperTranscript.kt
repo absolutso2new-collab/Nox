@@ -354,6 +354,13 @@ fun PaperMessageFrame(
                 onLongPress = { onLongPress?.invoke() },
             )
         }
+        PaperAvatarRow(
+            showAvatar = !isSelf && row.namesSpeaker,
+            drawAvatar = endsRun,
+            senderName = message.originalSender ?: message.sender,
+            senderColor = colorForPeer(peerIdentityForMessage(message), palette),
+            onAvatarClick = { onNicknameClick?.invoke(message.originalSender ?: message.sender) }
+        ) {
         Column(horizontalAlignment = if (isSelf) Alignment.End else Alignment.Start) {
             CompositionLocalProvider(
                 LocalPaperBubbleStyle provides style,
@@ -383,6 +390,7 @@ fun PaperMessageFrame(
                 }
                 below?.invoke(this)
             }
+        }
         }
         AnimatedRowSlot(
             if (row.reactions.isNotEmpty()) {
@@ -417,6 +425,37 @@ fun PaperMessageFrame(
 }
 
 private val RunChangeSpec = tween<Dp>(BitchatMotion.STANDARD_MS, easing = FastOutSlowInEasing)
+
+@Composable
+private fun PaperAvatarRow(
+    showAvatar: Boolean,
+    drawAvatar: Boolean,
+    senderName: String,
+    senderColor: Color,
+    onAvatarClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    if (!showAvatar) {
+        content()
+        return
+    }
+    Row(
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (drawAvatar) {
+            PeerAvatar(
+                name = senderName,
+                color = senderColor,
+                size = 30.dp,
+                modifier = Modifier.clickable(onClick = onAvatarClick),
+            )
+        } else {
+            Spacer(modifier = Modifier.size(30.dp))
+        }
+        content()
+    }
+}
 
 private class HeldSlot { var content: (@Composable () -> Unit)? = null }
 

@@ -305,8 +305,22 @@ internal fun messageMenuActions(
         icon = PaperIcons.Download
     ) else null
     val myNickname by viewModel.nickname.collectAsState()
-    if (!aboutAuthor || message.isFromSelf(myNickname, viewModel.myPeerID)) {
-        return listOfNotNull(reply, copy, save)
+    val isSelf = message.isFromSelf(myNickname, viewModel.myPeerID)
+    val deleteForMe = PaperMenuAction(
+        title = "Удалить у себя",
+        isDestructive = true,
+        onClick = { viewModel.deleteMessage(message, forEveryone = false) },
+        icon = PaperIcons.Trash
+    )
+    val deleteForEveryone = if (isSelf) PaperMenuAction(
+        title = "Удалить для всех",
+        isDestructive = true,
+        onClick = { viewModel.deleteMessage(message, forEveryone = true) },
+        icon = PaperIcons.Trash
+    ) else null
+
+    if (!aboutAuthor || isSelf) {
+        return listOfNotNull(reply, copy, save, deleteForEveryone, deleteForMe)
     }
 
     val (nickname, _) = splitSuffix(message.sender)
@@ -315,6 +329,7 @@ internal fun messageMenuActions(
         reply,
         copy,
         save,
+        deleteForMe,
         if (actions.canSendPrivateMessage) {
             PaperMenuAction(
                 title = stringResource(R.string.action_private_message_title, nickname),

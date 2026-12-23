@@ -88,12 +88,31 @@ internal fun PeerAvatar(
     // Offline peers render their badges without accent colours, matching the greyed avatar.
     val starTint = if (isOffline) palette.inkFaint else palette.accentOrange
     val verifiedTint = if (isOffline) palette.inkFaint else palette.accentGreen
-    val discColor = if (isOffline) {
-        palette.sunken
-    } else {
-        avatarWash(color, palette)
+    val discBrush = remember(color, name, isOffline, palette.isDark) {
+        if (isOffline) {
+            androidx.compose.ui.graphics.SolidColor(palette.sunken)
+        } else {
+            val hash = name.hashCode()
+            val top = color.copy(
+                red = (color.red * 1.18f).coerceAtMost(1f),
+                green = (color.green * 1.12f).coerceAtMost(1f),
+                blue = (color.blue * 1.22f).coerceAtMost(1f),
+                alpha = 1f
+            )
+            val bottom = color.copy(
+                red = (color.red * 0.62f).coerceAtLeast(0.05f),
+                green = (color.green * 0.58f).coerceAtLeast(0.05f),
+                blue = (color.blue * 0.72f).coerceAtLeast(0.08f),
+                alpha = 1f
+            )
+            if ((hash and 1) == 0) {
+                androidx.compose.ui.graphics.Brush.linearGradient(listOf(top, bottom))
+            } else {
+                androidx.compose.ui.graphics.Brush.verticalGradient(listOf(top, bottom))
+            }
+        }
     }
-    val initialColor = if (isOffline) palette.inkFaint else color
+    val initialColor = if (isOffline) palette.inkFaint else Color.White
 
     Box(
         modifier = modifier.size(size),
@@ -103,9 +122,21 @@ internal fun PeerAvatar(
         Box(
             modifier = Modifier
                 .size(discSize)
-                .background(discColor, CircleShape),
+                .clip(CircleShape)
+                .background(discBrush),
             contentAlignment = Alignment.Center
         ) {
+            if (!isOffline) {
+                androidx.compose.foundation.Canvas(modifier = Modifier.matchParentSize()) {
+                    val h = name.hashCode()
+                    val cx = if ((h and 2) == 0) this.size.width * 0.25f else this.size.width * 0.78f
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.14f),
+                        radius = this.size.minDimension * 0.42f,
+                        center = androidx.compose.ui.geometry.Offset(cx, this.size.height * 0.22f)
+                    )
+                }
+            }
             AvatarInitial(name = name, color = initialColor, size = discSize)
         }
 
@@ -277,15 +308,27 @@ internal fun groupAvatarMembers(
 internal fun groupMemberColor(fingerprint: String, palette: PaperPalette): Color =
     colorForPeer(PeerIdentity.fingerprint(fingerprint), palette)
 
-/** The first character as people see it, so that a leading emoji stays whole. */
+/** 1-2 initials (e.g. "Alex Kim" -> "AK") or leading grapheme/emoji, Telegram-style. */
 internal fun avatarInitial(name: String): String {
-    val trimmed = name.trim()
+    val trimmed = name.trim().removePrefix("@")
     if (trimmed.isEmpty()) return "#"
+    val parts = trimmed.split(Regex("[\\s._-]+")).filter { it.isNotBlank() }
+    if (parts.size >= 2) {
+        val first = firstGrapheme(parts[0])
+        val second = firstGrapheme(parts[1])
+        if (first.length == 1 && second.length == 1 && first[0].isLetterOrDigit() && second[0].isLetterOrDigit()) {
+            return (first + second).uppercase()
+        }
+    }
+    return firstGrapheme(trimmed).uppercase()
+}
+
+private fun firstGrapheme(text: String): String {
     val boundaries = BreakIterator.getCharacterInstance()
-    boundaries.setText(trimmed)
+    boundaries.setText(text)
     boundaries.first()
     val end = boundaries.next()
-    return trimmed.substring(0, if (end == BreakIterator.DONE) trimmed.length else end).uppercase()
+    return text.substring(0, if (end == BreakIterator.DONE) text.length else end)
 }
 
 /** A small card-coloured button that holds one status glyph on the edge of an avatar. */

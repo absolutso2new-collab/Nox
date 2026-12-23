@@ -54,14 +54,16 @@ private val MenuGap = 8.dp
 fun MediaPickerOptions(
     modifier: Modifier = Modifier,
     onImagePick: (() -> Unit)? = null,
-    onFilePick: (() -> Unit)? = null
+    onVideoPick: (() -> Unit)? = null,
+    onCameraPick: (() -> Unit)? = null,
+    onFilePick: (() -> Unit)? = null,
 ) {
     var showOptions by remember { mutableStateOf(false) }
     val density = LocalDensity.current
 
     Box(modifier = modifier) {
         PaperIconButton(
-            icon = PaperIcons.Plus,
+            icon = PaperIcons.Paperclip,
             contentDescription = stringResource(R.string.cd_pick_media),
             onClick = { showOptions = !showOptions },
             size = TriggerSize,
@@ -69,9 +71,6 @@ fun MediaPickerOptions(
         )
 
         if (showOptions) {
-            // Bottom-aligned with the trigger and lifted by its height, so the card opens upward.
-            // The card keeps a margin inside the popup so its shadow is not clipped; the offset
-            // takes that margin back horizontally, and it doubles as the gap above the trigger.
             val lift = with(density) { TriggerSize.roundToPx() }
             val margin = with(density) { MenuGap.roundToPx() }
             Popup(
@@ -90,17 +89,37 @@ fun MediaPickerOptions(
                         onImagePick?.let { imagePick ->
                             AttachmentTile(
                                 icon = PaperIcons.Image,
-                                label = stringResource(R.string.media_type_image),
+                                label = "Фото",
                                 onClick = {
                                     showOptions = false
                                     imagePick()
                                 }
                             )
                         }
+                        onVideoPick?.let { videoPick ->
+                            AttachmentTile(
+                                icon = PaperIcons.Camera,
+                                label = "Видео",
+                                onClick = {
+                                    showOptions = false
+                                    videoPick()
+                                }
+                            )
+                        }
+                        onCameraPick?.let { cameraPick ->
+                            AttachmentTile(
+                                icon = PaperIcons.Camera,
+                                label = "Камера",
+                                onClick = {
+                                    showOptions = false
+                                    cameraPick()
+                                }
+                            )
+                        }
                         onFilePick?.let { filePick ->
                             AttachmentTile(
                                 icon = PaperIcons.File,
-                                label = stringResource(R.string.media_type_file),
+                                label = "Без сжатия",
                                 onClick = {
                                     showOptions = false
                                     filePick()

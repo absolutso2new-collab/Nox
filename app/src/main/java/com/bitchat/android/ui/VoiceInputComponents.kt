@@ -47,8 +47,8 @@ import java.io.File
  */
 private const val ArmDelayMs = 350L
 
-/** Hard cap on a single recording. */
-private const val MaxRecordingMs = 10_000L
+/** Hard cap on a single recording (2 minutes). */
+private const val MaxRecordingMs = 120_000L
 
 /** Tail kept after release so the last syllable is not clipped. */
 private const val ReleaseTailMs = 500L

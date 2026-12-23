@@ -75,6 +75,11 @@ class UnifiedMeshService(
         try { WifiAwareController.stop() } catch (_: Exception) { }
     }
 
+    fun shutdown() {
+        stopServices()
+        serviceScope.coroutineContext[Job]?.cancel()
+    }
+
     private fun startAnnouncementScheduler() {
         if (announcementJob?.isActive == true) return
         announcementJob = serviceScope.launch {

@@ -35,7 +35,7 @@
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- Signature permission for internal UI shutdown broadcasts -->
-    <uses-permission android:name="com.bitchat.android.permission.FORCE_FINISH" />
+    <uses-permission android:name="com.w3ritt.nox.permission.FORCE_FINISH" />
     <!-- Foreground service and boot permissions for long-running background mesh -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <!-- Connected device foreground service type for BLE operations (API 34+) -->
@@ -71,12 +71,13 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <permission
-        android:name="com.bitchat.android.permission.FORCE_FINISH"
+        android:name="com.w3ritt.nox.permission.FORCE_FINISH"
         android:protectionLevel="signature" />
 
     <application
         android:name=".BitchatApplication"
         android:allowBackup="false"
+        android:usesCleartextTraffic="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
@@ -131,6 +132,7 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="nox" android:host="verify" />
                 <data android:scheme="bitchat" android:host="verify" />
             </intent-filter>
         </activity>
@@ -163,7 +165,7 @@
         <activity
             android:name=".hotspot.HotspotActivity"
             android:exported="false"
-            android:label="Share BitChat"
+            android:label="Поделиться Nox"
             android:theme="@style/Theme.BitchatAndroid"
             android:launchMode="singleTop" />
 

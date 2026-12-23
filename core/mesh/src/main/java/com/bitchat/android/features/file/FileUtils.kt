@@ -410,8 +410,27 @@ object FileUtils {
             }
             .forEach { file ->
                 runCatching {
-                    if (file.isFile && !file.delete()) {
-                        Log.w(TAG, "Unable to delete unreferenced conversation media")
+                    if (file.isFile) {
+                        // Secure wipe: overwrite up to 4 MB with zeros, sync and truncate before unlinking
+                        runCatching {
+                            java.io.RandomAccessFile(file, "rws").use { raf ->
+                                val len = raf.length()
+                                val toWipe = minOf(len, 4L * 1024L * 1024L)
+                                val zeros = ByteArray(64 * 1024)
+                                var written = 0L
+                                raf.seek(0L)
+                                while (written < toWipe) {
+                                    val chunk = minOf(zeros.size.toLong(), toWipe - written).toInt()
+                                    raf.write(zeros, 0, chunk)
+                                    written += chunk
+                                }
+                                raf.setLength(0L)
+                                raf.fd.sync()
+                            }
+                        }
+                        if (!file.delete()) {
+                            Log.w(TAG, "Unable to delete unreferenced conversation media")
+                        }
                     }
                 }
             }

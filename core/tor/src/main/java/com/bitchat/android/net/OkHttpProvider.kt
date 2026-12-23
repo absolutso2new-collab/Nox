@@ -25,9 +25,19 @@ object OkHttpProvider {
     private val clientLock = Any()
 
     fun reset() {
+        val oldHttp: RoutedClient?
+        val oldWs: OkHttpClient?
         synchronized(clientLock) {
-            httpClientRef.set(null)
-            wsClientRef.set(null)
+            oldHttp = httpClientRef.getAndSet(null)
+            oldWs = wsClientRef.getAndSet(null)
+        }
+        runCatching {
+            oldHttp?.client?.connectionPool?.evictAll()
+            oldHttp?.client?.dispatcher?.executorService?.shutdown()
+        }
+        runCatching {
+            oldWs?.connectionPool?.evictAll()
+            oldWs?.dispatcher?.executorService?.shutdown()
         }
     }
 

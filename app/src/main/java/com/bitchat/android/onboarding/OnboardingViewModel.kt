@@ -294,7 +294,7 @@ class OnboardingViewModel @Inject constructor(
             evaluateReadiness()
         } else {
             _uiState.value = OnboardingUiState.Error(
-                "bitchat needs Bluetooth and Location permissions. Allow them in Settings."
+                "Nox требуются разрешения Bluetooth и Геолокации. Включите их в Настройках."
             )
         }
     }

@@ -23,6 +23,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -392,18 +393,66 @@ private fun AppearanceGroup() {
             }
         )
         PaperDivider(startInset = PaperRowDividerInset)
-        AppearanceChoiceRow(
-            icon = PaperIcons.Palette,
-            options = listOf(ChatUiMode.Paper, ChatUiMode.Matrix),
-            selected = chatUiMode,
-            onSelect = { ChatUiModeManager.set(context, it) },
-            label = {
-                when (it) {
+        androidx.compose.foundation.lazy.LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 12.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            items(ChatUiMode.entries.size) { idx ->
+                val mode = ChatUiMode.entries[idx]
+                val previewPalette = com.bitchat.android.ui.theme.paperPaletteFor(
+                    darkTheme = themePref != ThemePreference.Light,
+                    mode = mode
+                )
+                val isSelected = mode == chatUiMode
+                val labelText = when (mode) {
                     ChatUiMode.Paper -> paperLabel
                     ChatUiMode.Matrix -> matrixLabel
+                    else -> mode.displayLabel
+                }
+                Column(
+                    modifier = Modifier
+                        .width(74.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(previewPalette.paper)
+                        .border(
+                            width = if (isSelected) 2.dp else 1.dp,
+                            color = if (isSelected) previewPalette.action else previewPalette.hairline,
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        .clickable { ChatUiModeManager.set(context, mode) }
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.75f)
+                            .height(10.dp)
+                            .align(Alignment.Start)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(previewPalette.card)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.75f)
+                            .height(10.dp)
+                            .align(Alignment.End)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(previewPalette.selfBubble)
+                    )
+                    Text(
+                        text = labelText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isSelected) previewPalette.action else previewPalette.ink,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
                 }
             }
-        )
+        }
     }
 }
 

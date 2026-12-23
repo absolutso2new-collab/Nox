@@ -968,6 +968,7 @@ class WifiAwareMeshService(private val context: Context) : MeshService, Transpor
             ss.bind(java.net.InetSocketAddress(anyIpv6, 0))
         } catch (e: Exception) {
             Log.e(TAG, "Failed to bind server socket", e)
+            runCatching { ss.close() }
             handleNetworkFailure(peerId)
             return
         }

@@ -522,9 +522,10 @@ private fun PlaceFeedAttachment(
         contentAlignment = Alignment.Center
     ) {
         val loaded = bitmap
+        val loadedImageBitmap = remember(loaded) { loaded?.asImageBitmap() }
         when {
-            loaded != null -> Image(
-                bitmap = loaded.asImageBitmap(),
+            loadedImageBitmap != null -> Image(
+                bitmap = loadedImageBitmap,
                 contentDescription = stringResource(R.string.place_feed_photo),
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.matchParentSize()

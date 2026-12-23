@@ -104,14 +104,15 @@ import com.bitchat.android.ui.media.FilePickerButton
  * VisualTransformation that styles slash commands with background and color
  * while preserving cursor positioning and click handling
  */
+private val SLASH_COMMAND_REGEX = Regex("(/\\w+)(?=\\s|$)")
+
 class SlashCommandVisualTransformation(
     private val commandColor: Color,
     private val commandBackground: Color,
 ) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
-        val slashCommandRegex = Regex("(/\\w+)(?=\\s|$)")
         val builder = AnnotatedString.Builder(text)
-        slashCommandRegex.findAll(text.text).forEach { match ->
+        SLASH_COMMAND_REGEX.findAll(text.text).forEach { match ->
             builder.addStyle(
                 style = SpanStyle(
                     color = commandColor,
@@ -456,11 +457,31 @@ fun MessageInput(
             // Slides away while recording rather than vanishing, so the field and its waveform
             // do not jump sideways under the user's thumb.
             val showBridgeToggle = showBridgeScopeToggle && !isRecording
+            val showLeftPaperclip = showMediaButtons && !isRecording
             val fieldStartPadding by animateDpAsState(
-                targetValue = if (showBridgeToggle) 6.dp else 18.dp,
+                targetValue = if (showBridgeToggle || showLeftPaperclip) 6.dp else 18.dp,
                 animationSpec = tween(BitchatMotion.STANDARD_MS, easing = FastOutSlowInEasing),
                 label = "composerFieldStart",
             )
+            AnimatedVisibility(
+                visible = showLeftPaperclip,
+                enter = fadeIn(tween(BitchatMotion.STANDARD_MS)) + expandHorizontally(
+                    tween(BitchatMotion.STANDARD_MS, easing = FastOutSlowInEasing),
+                    expandFrom = Alignment.Start,
+                ),
+                exit = fadeOut(tween(BitchatMotion.QUICK_MS)) + shrinkHorizontally(
+                    tween(BitchatMotion.STANDARD_MS, easing = FastOutSlowInEasing),
+                    shrinkTowards = Alignment.Start,
+                ),
+            ) {
+                com.bitchat.android.ui.media.AttachmentPickerButton(
+                    peerID = selectedPrivatePeer,
+                    channel = currentChannel,
+                    onImageReady = onSendImageNote,
+                    onFileReady = onSendFileNote,
+                    modifier = Modifier.padding(start = 6.dp, bottom = 6.dp)
+                )
+            }
             AnimatedVisibility(
                 visible = showBridgeToggle,
                 enter = fadeIn(tween(BitchatMotion.STANDARD_MS)) + expandHorizontally(

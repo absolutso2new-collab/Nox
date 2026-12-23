@@ -102,6 +102,10 @@ internal fun colorSchemeFor(palette: PaperPalette): ColorScheme = if (palette.is
     )
 }
 
+internal val DarkAmoledColorScheme: ColorScheme = colorSchemeFor(DarkAmoledPalette)
+internal val DarkObsidianColorScheme: ColorScheme = colorSchemeFor(DarkObsidianPalette)
+internal val DarkNordColorScheme: ColorScheme = colorSchemeFor(DarkNordPalette)
+internal val DarkCrimsonColorScheme: ColorScheme = colorSchemeFor(DarkCrimsonPalette)
 internal val DarkBitchatColorScheme: ColorScheme = colorSchemeFor(DarkPaperPalette)
 internal val LightBitchatColorScheme: ColorScheme = colorSchemeFor(LightPaperPalette)
 internal val DarkMatrixColorScheme: ColorScheme = colorSchemeFor(DarkMatrixPalette)
@@ -114,8 +118,8 @@ fun BitchatTheme(
     content: @Composable () -> Unit
 ) {
     // App-level overrides from ThemePreferenceManager and ChatUiModeManager
-    val themePref by ThemePreferenceManager.themeFlow.collectAsState(initial = ThemePreference.System)
-    val savedMode by ChatUiModeManager.modeFlow.collectAsState(initial = ChatUiMode.Paper)
+    val themePref by ThemePreferenceManager.themeFlow.collectAsState(initial = ThemePreference.Dark)
+    val savedMode by ChatUiModeManager.modeFlow.collectAsState(initial = ChatUiMode.Amoled)
     val shouldUseDark = when (darkTheme) {
         true -> true
         false -> false
@@ -128,6 +132,11 @@ fun BitchatTheme(
     val activeMode = uiMode ?: savedMode
     val paperPalette = paperPaletteFor(darkTheme = shouldUseDark, mode = activeMode)
     val colorScheme = when (activeMode) {
+        ChatUiMode.Amoled -> if (shouldUseDark) DarkAmoledColorScheme else LightBitchatColorScheme
+        ChatUiMode.Midnight -> if (shouldUseDark) DarkBitchatColorScheme else LightBitchatColorScheme
+        ChatUiMode.Obsidian -> if (shouldUseDark) DarkObsidianColorScheme else LightBitchatColorScheme
+        ChatUiMode.Nord -> if (shouldUseDark) DarkNordColorScheme else LightBitchatColorScheme
+        ChatUiMode.Crimson -> if (shouldUseDark) DarkCrimsonColorScheme else LightBitchatColorScheme
         ChatUiMode.Paper -> if (shouldUseDark) DarkBitchatColorScheme else LightBitchatColorScheme
         ChatUiMode.Matrix -> if (shouldUseDark) DarkMatrixColorScheme else LightMatrixColorScheme
     }

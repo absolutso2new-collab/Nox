@@ -98,18 +98,29 @@ class VoiceRecorder(
                 "voice_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".m4a"
             }
             val file = File(dir, name)
-            val rec = MediaRecorder()
-            rec.setAudioSource(MediaRecorder.AudioSource.MIC)
-            rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            rec.setAudioChannels(1)
-            // Target: 16 kHz AAC @ 20 kbps ≈ 2.5 KB/sec
-            // Lower sample rate and bitrate for compact, speech-optimized recordings
-            rec.setAudioSamplingRate(16000)
-            rec.setAudioEncodingBitRate(20_000)
-            rec.setOutputFile(file.absolutePath)
-            rec.prepare()
-            rec.start()
+            var rec: MediaRecorder? = null
+            try {
+                rec = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                    MediaRecorder(context)
+                } else {
+                    @Suppress("DEPRECATION")
+                    MediaRecorder()
+                }
+                rec.setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                rec.setAudioChannels(1)
+                // Telegram-grade voice quality: 48 kHz AAC-LC @ 64 kbps (~8 KB/s)
+                rec.setAudioSamplingRate(48_000)
+                rec.setAudioEncodingBitRate(64_000)
+                rec.setOutputFile(file.absolutePath)
+                rec.prepare()
+                rec.start()
+            } catch (firstErr: Exception) {
+                runCatching { rec?.reset(); rec?.release() }
+                runCatching { file.delete() }
+                throw firstErr
+            }
             recorder = rec
             outFile = file
             burstIDHex = hex

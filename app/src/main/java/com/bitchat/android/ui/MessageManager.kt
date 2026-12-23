@@ -299,14 +299,25 @@ class MessageManager(private val state: ChatState) {
     fun cleanupDeduplicationCaches() {
         val now = System.currentTimeMillis()
         
-        // Clean up processed UI messages (remove entries older than 30 seconds)
-        if (processedUIMessages.size > 1000) {
-            processedUIMessages.clear()
+        // Keep most recent half instead of clearing everything at once
+        synchronized(processedUIMessages) {
+            if (processedUIMessages.size > 1000) {
+                val toRemove = processedUIMessages.size - 500
+                val iter = processedUIMessages.iterator()
+                var removed = 0
+                while (iter.hasNext() && removed < toRemove) {
+                    iter.next()
+                    iter.remove()
+                    removed++
+                }
+            }
         }
         
-        // Clean up recent system events (remove entries older than timeout)
-        recentSystemEvents.entries.removeAll { (_, timestamp) ->
-            (now - timestamp) > SYSTEM_EVENT_DEDUP_TIMEOUT * 2
+        // Synchronized iteration to avoid ConcurrentModificationException
+        synchronized(recentSystemEvents) {
+            recentSystemEvents.entries.removeAll { (_, timestamp) ->
+                (now - timestamp) > SYSTEM_EVENT_DEDUP_TIMEOUT * 2
+            }
         }
     }
     
@@ -445,7 +456,7 @@ class MessageManager(private val state: ChatState) {
             var changed = false
             chans.keys.toList().forEach { ch ->
                 val msgs = chans[ch]?.toMutableList() ?: mutableListOf()
-                val idx = msgs.indexOfFirst { it.id == messageID }
+                val idx = msgs.indexOfFirst { it.id == messageID || it.wireMessageID == messageID }
                 if (idx >= 0) {
                     msgs.removeAt(idx)
                     chans[ch] = msgs
@@ -454,6 +465,7 @@ class MessageManager(private val state: ChatState) {
             }
             if (changed) state.setChannelMessages(chans)
         }
+        com.bitchat.android.services.AppStateStore.removePublicOrChannelMessage(messageID)
     }
     
     // MARK: - Utility Functions
