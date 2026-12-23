@@ -1,0 +1,178 @@
+package com.bitchat.android.ui.media
+
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.widthIn
+import com.bitchat.android.core.ui.component.paper.PaperElevation
+import com.bitchat.android.core.ui.component.paper.PaperProgressBar
+import com.bitchat.android.core.ui.component.paper.PaperShapes
+import com.bitchat.android.core.ui.component.paper.paperSurface
+import com.bitchat.android.ui.LocalPaperBubbleStyle
+import com.bitchat.android.ui.theme.BitchatMotion
+import com.bitchat.android.ui.theme.PaperPalette
+import com.bitchat.android.core.ui.component.paper.PaperHeroIcon
+import com.bitchat.android.core.ui.component.paper.PaperIcons
+import com.bitchat.android.ui.theme.LocalPaperPalette
+import com.bitchat.android.ui.theme.PaperType
+import com.bitchat.android.features.file.FileUtils
+import com.bitchat.android.model.BitchatFilePacket
+import java.io.File
+
+/**
+ * Modern chat-style file message display
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun FileMessageItem(
+    packet: BitchatFilePacket,
+    contentPath: String,
+    modifier: Modifier = Modifier,
+    /** Fraction sent so far while the file is going out; null once it is delivered. */
+    sendProgress: Float? = null,
+    /** False when drawn inside a message card that already provides the paper. */
+    framed: Boolean = true,
+    /** Forwarded long-press so file cards inside bubbles still open the reaction/action menu. */
+    onLongClick: (() -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    var showDialog by remember { mutableStateOf(false) }
+    val fileName = packet.fileName
+    val fileSize = packet.fileSize
+    val mimeType = packet.mimeType
+
+    val palette = LocalPaperPalette.current
+    val bubble = LocalPaperBubbleStyle.current
+    val content = bubble?.content ?: palette.ink
+    val muted = bubble?.muted ?: palette.inkMuted
+    val ext = remember(fileName, mimeType) { fileTypeLabel(fileName, mimeType) }
+    val openLabel = stringResource(com.bitchat.android.R.string.cd_file)
+
+    Column(
+        modifier = (
+            if (framed) {
+                modifier
+                    .widthIn(min = 220.dp, max = 300.dp)
+                    .paperSurface(palette, PaperShapes.CardSmall, elevation = PaperElevation.Raised)
+            } else {
+                modifier.widthIn(min = 200.dp, max = 280.dp)
+            }
+            )
+            // Inside the surface, so its shadow is not clipped. Eases the card shorter when
+            // sending ends: the progress bar leaves, and the name gets back the cancel button's room.
+            .animateContentSize(tween(BitchatMotion.STANDARD_MS, easing = FastOutSlowInEasing))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    enabled = sendProgress == null || onLongClick != null,
+                    onClickLabel = if (sendProgress == null) openLabel else null,
+                    onClick = { if (sendProgress == null) showDialog = true },
+                    onLongClick = onLongClick,
+                )
+                .padding(if (framed) 12.dp else 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            PaperHeroIcon(
+                icon = PaperIcons.File,
+                tint = fileTypeColor(ext, palette, onInk = bubble?.isInk == true, fallback = muted),
+                size = 30.dp,
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = packet.fileName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = content,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = if (sendProgress != null) {
+                        "${FileUtils.formatFileSize((fileSize * sendProgress).toLong())} / ${FileUtils.formatFileSize(fileSize)}"
+                    } else {
+                        "$ext · ${FileUtils.formatFileSize(fileSize)}"
+                    },
+                    style = PaperType.monoValue,
+                    color = muted,
+                    maxLines = 1,
+                )
+            }
+            trailing?.invoke()
+        }
+        if (sendProgress != null) {
+            PaperProgressBar(
+                fraction = sendProgress,
+                // On your own solid bubble the track has to come from the bubble, or the bar looks full.
+                color = bubble?.content ?: palette.action,
+                trackColor = bubble?.faint?.copy(alpha = 0.35f),
+                modifier = Modifier.padding(start = if (framed) 12.dp else 2.dp, end = if (framed) 12.dp else 2.dp, bottom = if (framed) 12.dp else 4.dp, top = 2.dp),
+            )
+        }
+    }
+
+    if (showDialog) {
+        FileViewerDialog(path = contentPath, fileSize = fileSize, onDismiss = { showDialog = false })
+    }
+}
+
+/** Short uppercase type stamp: the extension when it is short, else a MIME family. */
+internal fun fileTypeLabel(fileName: String, mimeType: String): String {
+    val extension = fileName.substringAfterLast('.', "").takeIf { it.length in 1..4 && it != fileName }
+    if (extension != null) return extension.uppercase()
+    return when {
+        mimeType.startsWith("application/pdf") -> "PDF"
+        mimeType.startsWith("text/") -> "TXT"
+        mimeType.startsWith("image/") -> "IMG"
+        mimeType.startsWith("audio/") -> "AUD"
+        mimeType.startsWith("video/") -> "VID"
+        mimeType.contains("zip") -> "ZIP"
+        else -> "FILE"
+    }
+}
+
+/** Colour carries meaning only for the families people scan for; on solid ink cards stay high-contrast. */
+private fun fileTypeColor(
+    label: String,
+    palette: PaperPalette,
+    onInk: Boolean = false,
+    fallback: Color = palette.inkMuted,
+): Color = if (onInk) {
+    fallback
+} else {
+    when (label) {
+        "PDF", "MP4", "MOV", "VID" -> palette.accentRed
+        "ZIP", "RAR", "7Z", "APK" -> palette.accentOrange
+        "JPG", "JPEG", "PNG", "GIF", "WEBP", "IMG" -> palette.accentPurple
+        "MP3", "WAV", "M4A", "OGG", "AUD" -> palette.link
+        else -> fallback
+    }
+}
