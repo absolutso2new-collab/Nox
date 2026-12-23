@@ -4,13 +4,21 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!--
-      "BIT" wordmark from the launcher icon, redrawn on a 24dp grid with 2dp
-      strokes so it stays legible at status-bar size. Small icons are alpha-only;
-      the B counters are cut out with the even-odd fill rule.
-    -->
+    <!-- Nox status-bar glyph: crescent moon + mesh signal waves & node dot -->
     <path
         android:fillColor="@android:color/white"
-        android:fillType="evenOdd"
-        android:pathData="M2,7H6Q8,7 8,9V10Q8,11.2 7,12Q8,12.8 8,14V15Q8,17 6,17H2Z M4,9H6V11H4Z M4,13H6V15H4Z M9.5,7H13.5V9H12.5V15H13.5V17H9.5V15H10.5V9H9.5Z M15,7H22V9H19.5V17H17.5V9H15Z" />
+        android:pathData="M9.25,3.81A9,9 0 1,0 18.56,17.78A8.4,8.4 0 0,1 9.25,3.81Z" />
+    <path
+        android:pathData="M12.04,7.49A6.2,6.2 0 0,1 20.96,7.49"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="1.7"
+        android:strokeLineCap="round" />
+    <path
+        android:pathData="M13.97,9.53A3.4,3.4 0 0,1 19.03,9.53"
+        android:strokeColor="@android:color/white"
+        android:strokeWidth="1.7"
+        android:strokeLineCap="round" />
+    <path
+        android:fillColor="@android:color/white"
+        android:pathData="M16.5,10.35A1.45,1.45 0 1,0 16.5,13.25A1.45,1.45 0 1,0 16.5,10.35Z" />
 </vector>

@@ -740,7 +740,7 @@ class MainActivity : OrientationAwareActivity() {
 
     private fun handleVerificationIntent(intent: Intent, navigator: AppNavigator) {
         val uri = intent.data ?: return
-        if (uri.scheme != "bitchat" || uri.host != "verify") return
+        if ((uri.scheme != "nox" && uri.scheme != "bitchat") || uri.host != "verify") return
 
         // Never push verification over onboarding or an uninitialized stack; always unwind
         // cleanly to ChatRoute first and pass peerID = null so stale private-chat selection

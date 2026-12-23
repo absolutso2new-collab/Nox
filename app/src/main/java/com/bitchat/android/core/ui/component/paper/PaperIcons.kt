@@ -776,6 +776,12 @@ object PaperIcons {
             "M9 13a3 3 0 1 0 6 0a3 3 0 1 0 -6 0Z",
         )
     }
+    val Video: ImageVector by line("Video") {
+        listOf(
+            "m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5",
+            "M4 6h10a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2v-8a2 2 0 0 1 2 -2Z",
+        )
+    }
     val Mic: ImageVector by line("Mic") {
         listOf(
             "M12 19v3",

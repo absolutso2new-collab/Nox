@@ -64,7 +64,7 @@ object OkHttpProvider {
         }
     }
 
-    internal const val WEBSOCKET_PING_INTERVAL_SECONDS = 45L
+    internal const val WEBSOCKET_PING_INTERVAL_SECONDS = 120L
 
     fun webSocketClient(): OkHttpClient {
         wsClientRef.get()?.let { return it }

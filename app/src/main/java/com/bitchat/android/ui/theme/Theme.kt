@@ -27,7 +27,7 @@ internal fun colorSchemeFor(palette: PaperPalette): ColorScheme = if (palette.is
     darkColorScheme(
         primary = palette.action,
         onPrimary = palette.onAction,
-        primaryContainer = if (isMatrix) Color(0xFF163D1D) else Color(0xFF2E2B28),
+        primaryContainer = if (isMatrix) Color(0xFF163D1D) else palette.sunken,
         onPrimaryContainer = if (isMatrix) Color(0xFFB8F5C1) else palette.ink,
         secondary = palette.accentGreen,
         onSecondary = palette.onAccentGreen,
@@ -103,6 +103,7 @@ internal fun colorSchemeFor(palette: PaperPalette): ColorScheme = if (palette.is
 }
 
 internal val DarkAmoledColorScheme: ColorScheme = colorSchemeFor(DarkAmoledPalette)
+internal val DarkMidnightColorScheme: ColorScheme = colorSchemeFor(DarkMidnightPalette)
 internal val DarkObsidianColorScheme: ColorScheme = colorSchemeFor(DarkObsidianPalette)
 internal val DarkNordColorScheme: ColorScheme = colorSchemeFor(DarkNordPalette)
 internal val DarkCrimsonColorScheme: ColorScheme = colorSchemeFor(DarkCrimsonPalette)
@@ -133,7 +134,7 @@ fun BitchatTheme(
     val paperPalette = paperPaletteFor(darkTheme = shouldUseDark, mode = activeMode)
     val colorScheme = when (activeMode) {
         ChatUiMode.Amoled -> if (shouldUseDark) DarkAmoledColorScheme else LightBitchatColorScheme
-        ChatUiMode.Midnight -> if (shouldUseDark) DarkBitchatColorScheme else LightBitchatColorScheme
+        ChatUiMode.Midnight -> if (shouldUseDark) DarkMidnightColorScheme else LightBitchatColorScheme
         ChatUiMode.Obsidian -> if (shouldUseDark) DarkObsidianColorScheme else LightBitchatColorScheme
         ChatUiMode.Nord -> if (shouldUseDark) DarkNordColorScheme else LightBitchatColorScheme
         ChatUiMode.Crimson -> if (shouldUseDark) DarkCrimsonColorScheme else LightBitchatColorScheme
@@ -144,16 +145,17 @@ fun BitchatTheme(
     val view = LocalView.current
     SideEffect {
         (view.context as? Activity)?.window?.let { window ->
-            // WindowCompat preserves edge-to-edge layout flags on API < 30 while keeping
-            // status and navigation bar icon contrast synced to the in-app theme (#631).
             val controller = WindowCompat.getInsetsController(window, view)
             controller.isAppearanceLightStatusBars = !shouldUseDark
             controller.isAppearanceLightNavigationBars = !shouldUseDark
             val bgArgb = colorScheme.background.toArgb()
             window.decorView.setBackgroundColor(bgArgb)
             @Suppress("DEPRECATION")
-            window.navigationBarColor = bgArgb
+            window.statusBarColor = android.graphics.Color.TRANSPARENT
+            @Suppress("DEPRECATION")
+            window.navigationBarColor = android.graphics.Color.TRANSPARENT
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.isStatusBarContrastEnforced = false
                 window.isNavigationBarContrastEnforced = false
             }
         }

@@ -117,7 +117,8 @@ fun FileMessageItem(
                 )
                 Text(
                     text = if (sendProgress != null) {
-                        "${FileUtils.formatFileSize((fileSize * sendProgress).toLong())} / ${FileUtils.formatFileSize(fileSize)}"
+                        val pct = (sendProgress * 100f).toInt().coerceIn(0, 100)
+                        "$pct% · ${FileUtils.formatFileSize((fileSize * sendProgress).toLong())} / ${FileUtils.formatFileSize(fileSize)}"
                     } else {
                         "$ext · ${FileUtils.formatFileSize(fileSize)}"
                     },

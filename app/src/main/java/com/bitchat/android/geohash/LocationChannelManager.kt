@@ -59,7 +59,8 @@ class LocationChannelManager private constructor(private val context: Context) {
 
     private val locationManager: LocationManager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
     private val locationProvider: LocationProvider
-    private val geocoderProvider: GeocoderProvider = GeocoderFactory.get(context)
+    // Always resolve geocoder dynamically so toggling Tor ON immediately stops Google Play Services Geocoder
+    private fun currentGeocoderProvider(): GeocoderProvider = GeocoderFactory.get(context)
     private var geocodingJob: Job? = null
     private val gson = Gson()
     private var dataManager: com.bitchat.android.services.DataManager? = null
@@ -490,7 +491,7 @@ class LocationChannelManager private constructor(private val context: Context) {
         geocodingJob = scope.launch(Dispatchers.IO) {
             try {
                 if (!canUseLiveLocation(token)) return@launch
-                val addresses = geocoderProvider.getFromLocation(
+                val addresses = currentGeocoderProvider().getFromLocation(
                     location.latitude,
                     location.longitude,
                     1,

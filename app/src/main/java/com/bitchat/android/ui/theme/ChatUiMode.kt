@@ -22,8 +22,8 @@ enum class ChatUiMode(internal val persistedName: String, val displayLabel: Stri
     Nord("Nord", "Nord"),
     /** Deep graphite with crimson accents. */
     Crimson("Crimson", "Crimson"),
-    /** Warm neutral Soft Paper theme (migrated from the legacy `"Bubbles"` persisted value). */
-    Paper("Bubbles", "Paper"),
+    /** Warm neutral Soft Paper theme. */
+    Paper("Paper", "Paper"),
     /** Phosphor/emerald green Matrix theme. */
     Matrix("Matrix", "Matrix");
 
@@ -49,6 +49,7 @@ enum class ChatUiMode(internal val persistedName: String, val displayLabel: Stri
 object ChatUiModeManager {
     internal const val PREFS_NAME = "bitchat_settings"
     internal const val KEY_CHAT_UI_MODE = "chat_ui_mode"
+    private const val KEY_MIGRATION_V = "chat_ui_mode_migration_v"
 
     private val _modeFlow = MutableStateFlow(ChatUiMode.Amoled)
     val modeFlow: StateFlow<ChatUiMode> = _modeFlow
@@ -56,6 +57,20 @@ object ChatUiModeManager {
     fun init(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val saved = prefs.getString(KEY_CHAT_UI_MODE, null)
+        // One-time migration from v1.0.0 legacy default ("Bubbles") to true AMOLED (#000000)
+        if (prefs.getInt(KEY_MIGRATION_V, 0) < 1) {
+            val migrated = if (saved.isNullOrBlank() || saved.equals("Bubbles", ignoreCase = true)) {
+                ChatUiMode.Amoled
+            } else {
+                ChatUiMode.fromPersisted(saved)
+            }
+            prefs.edit()
+                .putString(KEY_CHAT_UI_MODE, migrated.persistedName)
+                .putInt(KEY_MIGRATION_V, 1)
+                .apply()
+            _modeFlow.value = migrated
+            return
+        }
         _modeFlow.value = ChatUiMode.fromPersisted(saved)
     }
 

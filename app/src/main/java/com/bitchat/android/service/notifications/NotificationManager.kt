@@ -350,8 +350,16 @@ class NotificationManager(
             timestamp = System.currentTimeMillis()
         )
 
-        // Add to pending notifications for this sender
-        pendingNotifications.computeIfAbsent(conversationID) { mutableListOf() }.add(notification)
+        // Add to pending notifications for this sender (thread-safe + capped to prevent RAM leak)
+        val list = pendingNotifications.computeIfAbsent(conversationID) {
+            java.util.Collections.synchronizedList(mutableListOf())
+        }
+        synchronized(list) {
+            list.add(notification)
+            if (list.size > 50) {
+                list.removeAt(0)
+            }
+        }
 
         // Create or update notification for this sender
         showNotificationForSender(conversationID)

@@ -1,8 +1,10 @@
 package com.bitchat.android.ui.media
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -27,12 +29,13 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 private val AttachmentIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+private const val BLE_SAFE_FILE_CAP_BYTES = 1_150_000L // ~1.1 MB BLE fragment limit
 
 /**
- * Left-side paperclip attachment button for the chat composer:
- * - Фото (smart Telegram-style compression: 1600px, JPEG 88%)
- * - Видео (smart LAN streaming up to 100 GB or fallback)
- * - Камера (smart compressed capture)
+ * Left-side paperclip attachment button:
+ * - Фото (smart Telegram-style compression: 1600px, JPEG 88%, EXIF stripped)
+ * - Камера (writes temp photo into cacheDir/camera_tmp, compresses & wipes temp)
+ * - Видео (encrypted Wi-Fi LAN streaming up to 100 GB or pre-checked BLE/fallback)
  * - Без сжатия (any file/photo/video uncompressed, up to 100 GB over Wi-Fi LAN without RAM copy)
  */
 @Composable
@@ -40,6 +43,7 @@ fun AttachmentPickerButton(
     peerID: String?,
     channel: String?,
     modifier: Modifier = Modifier,
+    anchorTopY: Int? = null,
     onImageReady: (peerID: String?, channel: String?, path: String) -> Unit,
     onFileReady: (peerID: String?, channel: String?, path: String) -> Unit,
 ) {
@@ -57,31 +61,74 @@ fun AttachmentPickerButton(
         forChannel = channel
     }
 
+    fun querySize(ctx: Context, uri: Uri): Long {
+        var size = -1L
+        runCatching {
+            ctx.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val idx = c.getColumnIndex(OpenableColumns.SIZE)
+                    if (idx >= 0 && !c.isNull(idx)) size = c.getLong(idx)
+                }
+            }
+        }
+        if (size <= 0L) {
+            size = runCatching {
+                ctx.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
+            }.getOrDefault(-1L)
+        }
+        return size
+    }
+
     fun dispatchRawUri(uri: Uri) {
         val toPeer = forPeerID
         val toChan = forChannel
         val callback = latestOnFileReady
         AttachmentIoScope.launch {
             val lan = NoxLanEngine.getInstance(appContext)
-            val lanPeers = lan.peers.value
+            // Only send over Wi-Fi LAN to an explicitly matched direct peer (never leak to random peer in public chat)
             val matchedPeer = if (!toPeer.isNullOrBlank()) {
-                lanPeers.firstOrNull { it.peerId.equals(toPeer.take(8), ignoreCase = true) }
+                lan.peers.value.firstOrNull {
+                    it.peerId.equals(toPeer, ignoreCase = true) ||
+                        (toPeer.length >= 8 && it.peerId.startsWith(toPeer.take(8), ignoreCase = true))
+                }
             } else {
-                lanPeers.firstOrNull()
+                null
             }
             if (matchedPeer != null) {
+                var lastPct = -1
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(appContext, "Отправка по Wi-Fi LAN (${matchedPeer.serviceName})…", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(appContext, "Шифрованная отправка по Wi-Fi LAN…", Toast.LENGTH_SHORT).show()
                 }
-                val result = lan.sendUriFile(matchedPeer, uri)
+                val result = lan.sendUriFile(matchedPeer, uri) { sent, total ->
+                    val pct = if (total > 0L) ((sent * 100L) / total).toInt().coerceIn(0, 100) else 0
+                    if (pct >= lastPct + 25 && pct < 100) {
+                        lastPct = pct
+                        AttachmentIoScope.launch(Dispatchers.Main) {
+                            Toast.makeText(appContext, "Wi-Fi LAN: $pct%", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
                 withContext(Dispatchers.Main) {
                     if (result.isSuccess) {
-                        Toast.makeText(appContext, "Файл отправлен по Wi-Fi LAN", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(appContext, "Файл отправлен по Wi-Fi LAN (100%)", Toast.LENGTH_SHORT).show()
                     } else {
-                        Toast.makeText(appContext, "Ошибка LAN: ${result.exceptionOrNull()?.message}", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(appContext, "Ошибка LAN: ${result.exceptionOrNull()?.message}", Toast.LENGTH_LONG).show()
                     }
                 }
             } else {
+                // Pre-check file size BEFORE copying bytes to disk (prevents copying 50 MB / 5 GB into filesDir without LAN)
+                val size = querySize(appContext, uri)
+                if (size > BLE_SAFE_FILE_CAP_BYTES) {
+                    val sizeText = FileUtils.formatFileSize(size)
+                    withContext(Dispatchers.Main) {
+                        Toast.makeText(
+                            appContext,
+                            "Файл ($sizeText) превышает лимит BLE (~1.1 МБ). Для файлов до 100 ГБ откройте ЛС с пиром в одной Wi-Fi сети.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                    return@launch
+                }
                 val copied = FileUtils.copyFileForSending(appContext, uri)
                 if (!copied.isNullOrBlank()) {
                     withContext(Dispatchers.Main) { callback(toPeer, toChan, copied) }
@@ -103,8 +150,12 @@ fun AttachmentPickerButton(
             val callback = latestOnImageReady
             AttachmentIoScope.launch {
                 val outPath = ImageUtils.downscaleAndSaveToAppFiles(appContext, uri, maxDim = 1600, quality = 88)
-                if (!outPath.isNullOrBlank()) {
-                    withContext(Dispatchers.Main) { callback(toPeer, toChan, outPath) }
+                withContext(Dispatchers.Main) {
+                    if (!outPath.isNullOrBlank()) {
+                        callback(toPeer, toChan, outPath)
+                    } else {
+                        Toast.makeText(appContext, "Не удалось обработать фото", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         }
@@ -134,36 +185,49 @@ fun AttachmentPickerButton(
                 val outPath = try {
                     ImageUtils.downscalePathAndSaveToAppFiles(appContext, path, maxDim = 1600, quality = 88)
                 } finally {
-                    runCatching { File(path).delete() }
+                    FileUtils.deleteStoredMediaPaths(appContext, listOf(path))
                 }
-                if (!outPath.isNullOrBlank()) {
-                    withContext(Dispatchers.Main) { callback(toPeer, toChan, outPath) }
+                withContext(Dispatchers.Main) {
+                    if (!outPath.isNullOrBlank()) {
+                        callback(toPeer, toChan, outPath)
+                    } else {
+                        Toast.makeText(appContext, "Не удалось сохранить снимок", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         } else {
-            path?.let { runCatching { File(it).delete() } }
+            path?.let { p ->
+                AttachmentIoScope.launch { FileUtils.deleteStoredMediaPaths(appContext, listOf(p)) }
+            }
         }
         capturedImagePath = null
     }
 
     fun startCamera() {
         runCatching {
-            val dir = File(context.filesDir, "images/outgoing").apply { mkdirs() }
-            val file = File(dir, "camera_${System.currentTimeMillis()}.jpg")
+            val dir = File(context.cacheDir, "camera_tmp").apply { mkdirs() }
+            val file = File(dir, "cam_${System.currentTimeMillis()}.jpg")
             val uri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
             capturedImagePath = file.absolutePath
             takePictureLauncher.launch(uri)
+        }.onFailure { err ->
+            Toast.makeText(context, "Камера недоступна: ${err.message}", Toast.LENGTH_SHORT).show()
         }
     }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) startCamera()
+        if (granted) {
+            startCamera()
+        } else {
+            Toast.makeText(context, "Нужно разрешение на камеру", Toast.LENGTH_SHORT).show()
+        }
     }
 
     MediaPickerOptions(
         modifier = modifier,
+        anchorTopY = anchorTopY,
         onImagePick = {
             captureTarget()
             photoPicker.launch("image/*")

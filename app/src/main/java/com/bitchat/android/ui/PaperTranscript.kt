@@ -253,7 +253,7 @@ fun PaperMessageMeta(
     val palette = LocalPaperPalette.current
     // Receipts exist only in private chats, but a photo or file can fail to go out anywhere.
     val status = message.deliveryStatus.takeIf {
-        isSelf && (message.isPrivate || it is DeliveryStatus.Failed)
+        isSelf && (message.isPrivate || it is DeliveryStatus.Failed || it is DeliveryStatus.PartiallyDelivered)
     }
     val failed = status is DeliveryStatus.Failed
     val color = if (failed) palette.accentRed else palette.inkFaint
@@ -341,23 +341,27 @@ fun PaperMessageFrame(
     val bottomCorner by animateDpAsState(paperRunCorner(endsRun), RunChangeSpec, label = "runBottomCorner")
     val shape = remember(isSelf, topCorner, bottomCorner) { paperBubbleShape(isSelf, topCorner, bottomCorner) }
 
+    val showAvatar = !isSelf && row.namesSpeaker
+    val avatarIndent = if (showAvatar) 38.dp else 0.dp
+
     Column(
         modifier = modifier.fillMaxWidth(),
         horizontalAlignment = if (isSelf) Alignment.End else Alignment.Start,
     ) {
-        if (showSender && !isSelf && row.namesSpeaker) {
+        if (showSender && showAvatar) {
             PaperSenderLine(
                 message = message,
                 currentUserNickname = currentUserNickname,
                 myPeerID = myPeerID,
                 onNicknameClick = onNicknameClick,
                 onLongPress = { onLongPress?.invoke() },
+                modifier = Modifier.padding(start = avatarIndent),
             )
         }
         PaperAvatarRow(
-            showAvatar = !isSelf && row.namesSpeaker,
+            showAvatar = showAvatar,
             drawAvatar = endsRun,
-            senderName = message.originalSender ?: message.sender,
+            senderName = splitSuffix(message.originalSender ?: message.sender).first.ifBlank { message.sender },
             senderColor = colorForPeer(peerIdentityForMessage(message), palette),
             onAvatarClick = { onNicknameClick?.invoke(message.originalSender ?: message.sender) }
         ) {
@@ -400,6 +404,7 @@ fun PaperMessageFrame(
                         onToggle = { emoji -> row.onToggleReaction?.invoke(emoji) },
                         overlapBubble = true,
                         alignEnd = isSelf,
+                        modifier = Modifier.padding(start = avatarIndent),
                     )
                 }
             } else {
@@ -414,6 +419,7 @@ fun PaperMessageFrame(
                         isSelf = isSelf,
                         timeFormatter = timeFormatter,
                         onRetry = row.onRetryFailed,
+                        modifier = Modifier.padding(start = avatarIndent),
                     )
                 }
             } else {
@@ -448,7 +454,9 @@ private fun PaperAvatarRow(
                 name = senderName,
                 color = senderColor,
                 size = 30.dp,
-                modifier = Modifier.clickable(onClick = onAvatarClick),
+                modifier = Modifier
+                    .clip(androidx.compose.foundation.shape.CircleShape)
+                    .clickable(onClick = onAvatarClick),
             )
         } else {
             Spacer(modifier = Modifier.size(30.dp))

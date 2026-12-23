@@ -234,8 +234,10 @@ private fun ConversationRow(
     val hasDraft = !conversation.draft.isNullOrBlank()
     val (name, suffix) = if (group != null) conversation.displayName to ""
     else splitSuffix(conversation.displayName)
+    val isReachable = conversation.isConnected ||
+        conversation.transport == DirectMessageTransport.NOSTR
     // People out of range read as inactive at a glance.
-    val isOffline = group == null && !conversation.isConnected
+    val isOffline = group == null && !isReachable
     val preview = conversationPreviewText(conversation)
     val time = if (conversation.latestMessageAt > 0) {
         conversationTimeLabel(conversation.latestMessageAt)

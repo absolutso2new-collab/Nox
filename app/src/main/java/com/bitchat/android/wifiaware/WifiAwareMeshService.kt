@@ -556,7 +556,8 @@ class WifiAwareMeshService(private val context: Context) : MeshService, Transpor
                         rememberDiscoveredPeer(subscriberId)
                         publishHandles[subscriberId] = peerHandle
                     }
-                    handleSubscriberPing(publishSession!!, peerHandle)
+                    val pub = publishSession ?: return
+                    handleSubscriberPing(pub, peerHandle)
                 }
 
     override fun onSessionTerminated() {

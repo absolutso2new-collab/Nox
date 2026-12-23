@@ -132,6 +132,11 @@ object ImageUtils {
             }
         }
 
+        fun evictPath(path: String) {
+            val keys = cache.snapshot().keys.filter { it.path == path }
+            keys.forEach { cache.remove(it) }
+        }
+
         fun clear() {
             cache.evictAll()
         }
@@ -226,6 +231,12 @@ object ImageUtils {
         }.getOrNull() ?: return null
         chatThumbnailCache.put(key, decoded)
         return decoded
+    }
+
+    fun evictPath(path: String) {
+        if (path.isBlank()) return
+        chatThumbnailCache.evictPath(path)
+        imageBoundsCache.remove(path)
     }
 
     fun clearChatThumbnailCache() {

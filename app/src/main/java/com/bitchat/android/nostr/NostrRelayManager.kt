@@ -1962,6 +1962,10 @@ class NostrRelayManager internal constructor(
     }
 
     private fun handleMessage(message: String, relayUrl: String) {
+        if (message.length > 512_000) {
+            Log.w(TAG, "Dropping oversized relay frame (${message.length} chars) from $relayUrl")
+            return
+        }
         try {
             val jsonElement = JsonParser.parseString(message)
             if (!jsonElement.isJsonArray) {
@@ -1973,6 +1977,12 @@ class NostrRelayManager internal constructor(
             
             when (response) {
                 is NostrResponse.Event -> {
+                    // Verify Schnorr signature BEFORE deduplication so a malicious relay
+                    // cannot poison eventDeduplicator and suppress valid events from honest relays.
+                    if (!response.event.isValidSignature()) {
+                        Log.w(TAG, "Dropping Nostr event with invalid signature from $relayUrl")
+                        return
+                    }
                     // Update relay stats without copying and re-emitting _relays on every event
                     synchronized(relaysList) {
                         relaysList.find { it.url == relayUrl }?.let { relay ->

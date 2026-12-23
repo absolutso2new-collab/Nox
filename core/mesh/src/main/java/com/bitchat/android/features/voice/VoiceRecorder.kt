@@ -95,33 +95,47 @@ class VoiceRecorder(
             val name = if (hex != null) {
                 "voice_$hex.m4a"
             } else {
-                "voice_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".m4a"
+                val rand = java.util.UUID.randomUUID().toString().replace("-", "").take(12)
+                "voice_$rand.m4a"
             }
             val file = File(dir, name)
-            var rec: MediaRecorder? = null
-            try {
-                rec = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                    MediaRecorder(context)
-                } else {
-                    @Suppress("DEPRECATION")
-                    MediaRecorder()
+            // Fallback ladder: 48kHz/64kbps VOICE_RECOGNITION -> MIC 48k/64k -> MIC 44.1k/48k -> MIC 16k/24k
+            val profiles = listOf(
+                Triple(MediaRecorder.AudioSource.VOICE_RECOGNITION, 48_000, 64_000),
+                Triple(MediaRecorder.AudioSource.MIC, 48_000, 64_000),
+                Triple(MediaRecorder.AudioSource.MIC, 44_100, 48_000),
+                Triple(MediaRecorder.AudioSource.MIC, 16_000, 24_000),
+            )
+            var startedRec: MediaRecorder? = null
+            var lastErr: Exception? = null
+            for ((src, rate, bitrate) in profiles) {
+                var rec: MediaRecorder? = null
+                try {
+                    rec = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                        MediaRecorder(context)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        MediaRecorder()
+                    }
+                    rec.setAudioSource(src)
+                    rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                    rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                    rec.setAudioChannels(1)
+                    rec.setAudioSamplingRate(rate)
+                    rec.setAudioEncodingBitRate(bitrate)
+                    rec.setOutputFile(file.absolutePath)
+                    rec.prepare()
+                    rec.start()
+                    startedRec = rec
+                    break
+                } catch (err: Exception) {
+                    lastErr = err
+                    runCatching { rec?.reset(); rec?.release() }
+                    runCatching { file.delete() }
                 }
-                rec.setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
-                rec.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                rec.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                rec.setAudioChannels(1)
-                // Telegram-grade voice quality: 48 kHz AAC-LC @ 64 kbps (~8 KB/s)
-                rec.setAudioSamplingRate(48_000)
-                rec.setAudioEncodingBitRate(64_000)
-                rec.setOutputFile(file.absolutePath)
-                rec.prepare()
-                rec.start()
-            } catch (firstErr: Exception) {
-                runCatching { rec?.reset(); rec?.release() }
-                runCatching { file.delete() }
-                throw firstErr
             }
-            recorder = rec
+            if (startedRec == null) throw (lastErr ?: IllegalStateException("No audio profile succeeded"))
+            recorder = startedRec
             outFile = file
             burstIDHex = hex
             streamedLiveOverMesh = false
@@ -155,13 +169,16 @@ class VoiceRecorder(
             startedAtMs = 0L
             return file
         }
+        var stopSucceeded = true
         try {
             recorder?.apply {
-                try { stop() } catch (_: Exception) {}
+                try { stop() } catch (_: Exception) { stopSucceeded = false }
                 try { reset() } catch (_: Exception) {}
                 try { release() } catch (_: Exception) {}
             }
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+            stopSucceeded = false
+        }
         val f = outFile
         val elapsedMs = if (startedAtMs > 0L) {
             (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)
@@ -169,12 +186,12 @@ class VoiceRecorder(
         recorder = null
         outFile = null
         startedAtMs = 0L
-        if (canceled) {
+        if (canceled || !stopSucceeded || elapsedMs < 350L || f == null || !f.isFile || f.length() < 64L) {
             lastDurationMs = 0L
-            f?.delete()
+            runCatching { f?.delete() }
             return null
         }
-        lastDurationMs = if (f != null) elapsedMs else 0L
+        lastDurationMs = elapsedMs
         return f
     }
 }

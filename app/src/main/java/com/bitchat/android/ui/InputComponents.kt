@@ -434,6 +434,7 @@ fun MessageInput(
     }
 
     val outline = Modifier.composerOutline(isFocused = isFocused.value, isRecording = isRecording)
+    var pillTopInWindow by remember { mutableStateOf<Int?>(null) }
     Row(
         modifier = modifier.padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.Bottom
@@ -443,6 +444,9 @@ fun MessageInput(
             modifier = Modifier
                 .weight(1f)
                 .heightIn(min = ComposerMinHeight)
+                .onGloballyPositioned { coords ->
+                    pillTopInWindow = coords.localToWindow(Offset.Zero).y.roundToInt()
+                }
                 // The surface (and its shadow) sits outside the size animation: animateContentSize
                 // clips to its bounds, which would square off the shadow's corners.
                 .paperSurface(palette, ComposerShape, color = palette.composerSurface, elevation = PaperElevation.Floating)
@@ -477,6 +481,7 @@ fun MessageInput(
                 com.bitchat.android.ui.media.AttachmentPickerButton(
                     peerID = selectedPrivatePeer,
                     channel = currentChannel,
+                    anchorTopY = pillTopInWindow,
                     onImageReady = onSendImageNote,
                     onFileReady = onSendFileNote,
                     modifier = Modifier.padding(start = 6.dp, bottom = 6.dp)
@@ -496,7 +501,7 @@ fun MessageInput(
                 BridgeScopeButton(
                     nearbyOnly = bridgeNearbyOnly,
                     onNearbyOnlyChange = onBridgeNearbyOnlyChange,
-                    modifier = Modifier.padding(start = 6.dp, bottom = 6.dp)
+                    modifier = Modifier.padding(start = if (showLeftPaperclip) 0.dp else 6.dp, bottom = 6.dp)
                 )
             }
             Box(
@@ -679,28 +684,7 @@ fun MessageInput(
                 } else {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (showMediaButtons) {
-                            // The camera steps aside while recording so the microphone is the
-                            // only thing that can be released.
-                            AnimatedVisibility(
-                                visible = !isRecording,
-                                enter = fadeIn(tween(BitchatMotion.STANDARD_MS)) +
-                                    expandHorizontally(
-                                        tween(BitchatMotion.STANDARD_MS, easing = FastOutSlowInEasing)
-                                    ),
-                                exit = fadeOut(tween(BitchatMotion.QUICK_MS)) +
-                                    shrinkHorizontally(
-                                        tween(BitchatMotion.QUICK_MS, easing = FastOutSlowInEasing)
-                                    )
-                            ) {
-                                ImagePickerButton(
-                                    peerID = selectedPrivatePeer,
-                                    channel = currentChannel,
-                                    onImageReady = onSendImageNote
-                                )
-                            }
-
-                            // The slide-to-cancel target sits well clear of the record
-                            // button (camera's slot plus a gap), rests as a cancel disc,
+                            // The slide-to-cancel target rests as a cancel disc,
                             // leans toward an approaching finger and snaps red on hover.
                             AnimatedVisibility(
                                 visible = isRecording,

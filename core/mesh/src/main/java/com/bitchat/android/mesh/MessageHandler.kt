@@ -264,13 +264,17 @@ class MessageHandler(private val myPeerID: String, private val appContext: andro
         val peerInfo = delegate?.getPeerInfo(peerID)
         if (peerInfo == null || !peerInfo.isVerifiedNickname) return
         val signature = packet.signature
-        if (signature != null) {
-            val signingPublicKey = peerInfo.signingPublicKey ?: return
-            val signingData = packet.toBinaryDataForSigning() ?: return
-            if (delegate?.verifyEd25519Signature(signature, signingData, signingPublicKey) != true) {
-                Log.w(TAG, "Ignoring decrypt failure from $peerID with invalid packet signature")
-                return
-            }
+        if (signature == null) {
+            // Reject unsigned NOISE_ENCRYPTED decrypt failures so an unauthenticated attacker
+            // cannot destroy an established Noise session with 3 forged garbage packets.
+            Log.w(TAG, "Ignoring unsigned decrypt failure for $peerID to prevent session-reset DoS")
+            return
+        }
+        val signingPublicKey = peerInfo.signingPublicKey ?: return
+        val signingData = packet.toBinaryDataForSigning() ?: return
+        if (delegate?.verifyEd25519Signature(signature, signingData, signingPublicKey) != true) {
+            Log.w(TAG, "Ignoring decrypt failure from $peerID with invalid packet signature")
+            return
         }
         if (packet.ttl < com.bitchat.android.util.AppConstants.MESSAGE_TTL_HOPS &&
             delegate?.hasOtherTransportNoiseSession(peerID) == true

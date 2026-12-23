@@ -39,8 +39,8 @@ android {
         applicationId = "com.w3ritt.nox"
         minSdk = libs.versions.minSdk.get().toInt()
         targetSdk = libs.versions.targetSdk.get().toInt()
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
         buildConfigField(
             "String",
             "GITHUB_RELEASE_CERT_SHA256",

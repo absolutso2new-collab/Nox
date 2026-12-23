@@ -557,6 +557,8 @@ class ChatViewModel @Inject constructor(
         if (message.type != com.bitchat.android.model.BitchatMessageType.Message) {
             val path = message.content.trim()
             if (path.isNotBlank()) {
+                com.bitchat.android.features.media.ImageUtils.evictPath(path)
+                com.bitchat.android.features.voice.VoiceWaveformCache.remove(path)
                 viewModelScope.launch(Dispatchers.IO) {
                     com.bitchat.android.features.file.FileUtils.deleteStoredMediaPaths(
                         getApplication(),
@@ -567,7 +569,9 @@ class ChatViewModel @Inject constructor(
         }
         if (forEveryone) {
             val payload = "NOX_DEL:${message.id}:${message.wireMessageID.orEmpty()}".toByteArray(Charsets.UTF_8)
-            com.bitchat.android.lan.NoxLanEngine.getInstance(getApplication()).broadcastControlPacket(payload)
+            val targetPeer = if (message.isPrivate) state.getSelectedPrivateChatPeerValue() else null
+            com.bitchat.android.lan.NoxLanEngine.getInstance(getApplication())
+                .broadcastControlPacket(payload, targetPeerId = targetPeer)
         }
     }
 
@@ -930,36 +934,70 @@ class ChatViewModel @Inject constructor(
             val app = getApplication<android.app.Application>()
             val incomingDir = java.io.File(app.filesDir, "files/incoming")
             val lan = com.bitchat.android.lan.NoxLanEngine.getInstance(app)
+            val lanIdentity = object : com.bitchat.android.lan.LanIdentityProvider {
+                override val myPeerIdHex: String
+                    get() = runCatching { myPeerID }.getOrDefault("")
+                override fun signEd25519(data: ByteArray): ByteArray? =
+                    runCatching { meshService.signData(data) }.getOrNull()
+                override fun resolveTrustedSigningKey(peerIdHex: String): ByteArray? =
+                    runCatching { meshService.getPeerInfo(peerIdHex)?.signingPublicKey }.getOrNull()
+                override fun verifyEd25519(signature: ByteArray, data: ByteArray, publicKey: ByteArray): Boolean =
+                    runCatching {
+                        val verifier = org.bouncycastle.crypto.signers.Ed25519Signer()
+                        verifier.init(false, org.bouncycastle.crypto.params.Ed25519PublicKeyParameters(publicKey, 0))
+                        verifier.update(data, 0, data.size)
+                        verifier.verifySignature(signature)
+                    }.getOrDefault(false)
+            }
             lan.start(
                 displayName = state.getNicknameValue().ifBlank { "Nox" },
                 peerId = runCatching { myPeerID }.getOrDefault(""),
                 incomingDir = incomingDir,
-                onFileReceived = { file ->
+                identity = lanIdentity,
+                onFileReceived = { authenticatedPeerId, file ->
                     viewModelScope.launch(Dispatchers.Main) {
                         val mime = com.bitchat.android.features.file.FileUtils.getMimeTypeFromExtension(file.name)
                         val type = com.bitchat.android.features.file.FileUtils.messageTypeForMime(mime)
+                        val peerNick = runCatching { meshService.getPeerNicknames()[authenticatedPeerId] }.getOrNull()
+                            ?: "Wi-Fi LAN"
                         val msg = BitchatMessage(
-                            sender = "Wi-Fi LAN",
+                            sender = peerNick,
                             content = file.absolutePath,
                             type = type,
                             timestamp = java.util.Date(),
-                            isRelay = false
+                            isRelay = false,
+                            senderPeerID = authenticatedPeerId
                         )
                         messageManager.addMessage(msg)
                     }
                 },
-                onControlPacket = { bytes ->
+                onControlPacket = { authenticatedPeerId, authenticated, bytes ->
                     val text = bytes.toString(Charsets.UTF_8)
                     if (text.startsWith("NOX_DEL:")) {
-                        val parts = text.removePrefix("NOX_DEL:").split(":")
+                        val parts = text.removePrefix("NOX_DEL:").split(":").filter { it.isNotBlank() }.take(2)
                         viewModelScope.launch(Dispatchers.Main) {
-                            parts.filter { it.isNotBlank() }.forEach { id ->
-                                messageManager.removeMessageById(id)
+                            parts.forEach { id ->
+                                val wipedPath = if (authenticated) {
+                                    messageManager.removeMessageByIdIfOwnedBy(id, authenticatedPeerId)
+                                } else {
+                                    null
+                                }
+                                if (!wipedPath.isNullOrBlank()) {
+                                    com.bitchat.android.features.media.ImageUtils.evictPath(wipedPath)
+                                    com.bitchat.android.features.voice.VoiceWaveformCache.remove(wipedPath)
+                                    viewModelScope.launch(Dispatchers.IO) {
+                                        com.bitchat.android.features.file.FileUtils.deleteStoredMediaPaths(app, listOf(wipedPath))
+                                    }
+                                }
                             }
                         }
                     }
                 }
             )
+            // Battery hygiene: pause mDNS discovery 20s after app goes to background
+            com.bitchat.android.mesh.PowerManager.getInstance(app).profile.collect { profile ->
+                lan.setAppInBackground(profile.isBackground)
+            }
         }
     }
 }

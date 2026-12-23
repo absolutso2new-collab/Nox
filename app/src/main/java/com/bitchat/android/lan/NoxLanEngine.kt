@@ -12,6 +12,9 @@ import android.media.MediaRecorder
 import android.net.Uri
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.PowerManager as AndroidPowerManager
 import android.os.StatFs
 import android.provider.OpenableColumns
 import android.util.Log
@@ -21,14 +24,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.bouncycastle.crypto.digests.SHA256Digest
+import org.bouncycastle.crypto.generators.HKDFBytesGenerator
+import org.bouncycastle.crypto.params.HKDFParameters
+import org.bouncycastle.math.ec.rfc7748.X25519
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
@@ -43,9 +53,11 @@ import java.net.Socket
 import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Arrays
 import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
@@ -71,29 +83,41 @@ data class LanTransferProgress(
         get() = if (totalBytes <= 0L) 0f else (bytesTransferred.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
 }
 
+interface LanIdentityProvider {
+    val myPeerIdHex: String
+    fun signEd25519(data: ByteArray): ByteArray?
+    fun resolveTrustedSigningKey(peerIdHex: String): ByteArray?
+    fun verifyEd25519(signature: ByteArray, data: ByteArray, publicKey: ByteArray): Boolean
+}
+
 /**
- * Nox Wi-Fi LAN Engine v2:
- * - Zero-config peer discovery over local Wi-Fi (mDNS / NsdManager) with serialized resolve queue.
- * - High-speed streaming encrypted TCP file transfer up to 100 GB (< 2 MB RAM, AES-256-GCM chunks, 512 KB buffer).
- * - Control packet channel over LAN TCP (e.g., signed DELETE_MESSAGE broadcast).
- * - Encrypted low-latency P2P UDP voice calls (16 kHz mono PCM, AES-256-GCM + peer IP verification).
+ * Nox Wi-Fi LAN Engine v3 (Zero-Trust Encrypted):
+ * - 1-RTT Ephemeral X25519 ECDH + HKDF-SHA256 (Perfect Forward Secrecy) + Ed25519 peer authentication.
+ * - Encrypted metadata (filename/size inside AES-256-GCM chunk 0) and chunked AAD-bound streaming up to 100 GB (< 2 MB RAM).
+ * - Automatic ref-counted WifiLock + PartialWakeLock ONLY during active transfers (0 battery cost while idle).
+ * - Background mDNS discovery pause after 20s grace period (preserves peer list across system file pickers).
  */
 class NoxLanEngine(context: Context) {
     companion object {
         private const val TAG = "NoxLanEngine"
         private const val SERVICE_TYPE = "_nox._tcp."
+        private const val PROTO_VERSION: Byte = 0x03
         const val VOICE_PORT = 47891
         const val MAX_LAN_FILE_BYTES = 100L * 1024L * 1024L * 1024L // 100 GB
         private const val CHUNK_SIZE = 512 * 1024 // 512 KB streaming buffer
         private const val TCP_BUFFER_BYTES = 1024 * 1024 // 1 MB kernel socket buffer
         private const val TCP_CONNECT_TIMEOUT_MS = 8_000
-        private const val TCP_READ_TIMEOUT_MS = 30_000
+        private const val TCP_READ_TIMEOUT_MS = 45_000
         private const val MAX_CONCURRENT_INCOMING = 4
         private const val FRAME_FILE: Byte = 0x01
         private const val FRAME_CONTROL: Byte = 0x02
+        private const val CHUNK_FLAG_HEADER: Byte = 0x00
+        private const val CHUNK_FLAG_DATA: Byte = 0x01
+        private const val CHUNK_FLAG_FINAL: Byte = 0x02
         private const val SAMPLE_RATE = 16000
-        private const val FRAME_BYTES = 640 // 20 ms at 16 kHz, 16-bit mono
+        private const val FRAME_BYTES = 640
         private const val GCM_TAG_BITS = 128
+        private const val BG_DISCOVERY_GRACE_MS = 20_000L
 
         @Volatile
         private var instance: NoxLanEngine? = null
@@ -104,10 +128,23 @@ class NoxLanEngine(context: Context) {
             }
     }
 
+    private data class HandshakeKeys(
+        val remotePeerId: String,
+        val authenticated: Boolean,
+        val transcriptHash: ByteArray,
+        val txKey: SecretKeySpec,
+        val txIv: ByteArray,
+        val rxKey: SecretKeySpec,
+        val rxIv: ByteArray,
+    )
+
     private val appContext = context.applicationContext
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val nsdManager: NsdManager? = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
+    private val wifiManager: WifiManager? = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    private val powerManager: AndroidPowerManager? = appContext.getSystemService(Context.POWER_SERVICE) as? AndroidPowerManager
     private val stateLock = Any()
+    private val secureRandom = SecureRandom()
 
     private val _peers = MutableStateFlow<List<LanPeer>>(emptyList())
     val peers: StateFlow<List<LanPeer>> = _peers
@@ -122,35 +159,45 @@ class NoxLanEngine(context: Context) {
     @Volatile private var voiceSocket: DatagramSocket? = null
     private var fileServerJob: Job? = null
     private var voiceJob: Job? = null
+    private var bgPauseJob: Job? = null
     private val voiceActive = AtomicBoolean(false)
     private val activeIncomingCount = AtomicLong(0L)
+    private val activeTransferLeases = AtomicInteger(0)
+    private var wakeLock: AndroidPowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
     private var registrationListener: NsdManager.RegistrationListener? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
+    private var discoveryPaused = false
 
     private val resolveQueue = ConcurrentLinkedQueue<NsdServiceInfo>()
     private val resolving = AtomicBoolean(false)
     private var localServiceName: String = ""
+    private var localPeerId: String = ""
 
-    @Volatile private var onControlPacketCallback: ((ByteArray) -> Unit)? = null
+    @Volatile private var identityProvider: LanIdentityProvider? = null
+    @Volatile private var onControlPacketCallback: ((authenticatedPeerId: String, authenticated: Boolean, ByteArray) -> Unit)? = null
 
     fun start(
         displayName: String,
         peerId: String = "",
         incomingDir: File,
-        onFileReceived: (File) -> Unit = {},
-        onControlPacket: (ByteArray) -> Unit = {},
+        identity: LanIdentityProvider? = null,
+        onFileReceived: (authenticatedPeerId: String, File) -> Unit = { _, _ -> },
+        onControlPacket: (authenticatedPeerId: String, authenticated: Boolean, ByteArray) -> Unit = { _, _, _ -> },
     ) {
         synchronized(stateLock) {
             stopInternal(cancelScope = false)
             if (!scope.isActive) {
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             }
+            identityProvider = identity
             onControlPacketCallback = onControlPacket
+            discoveryPaused = false
         }
         incomingDir.mkdirs()
-        val safeTag = displayName.replace(Regex("[^A-Za-z0-9_-]"), "").take(16).ifBlank { "Node" }
-        val shortPid = peerId.take(8).ifBlank { UUID.randomUUID().toString().take(8) }
-        localServiceName = "Nox-$safeTag-$shortPid"
+        val safeTag = displayName.replace(Regex("[^A-Za-z0-9_-]"), "").take(12).ifBlank { "Node" }
+        localPeerId = (identity?.myPeerIdHex ?: peerId).ifBlank { UUID.randomUUID().toString().replace("-", "").take(16) }.take(16)
+        localServiceName = "Nox-$safeTag-${localPeerId.take(8)}"
 
         fileServerJob = scope.launch {
             try {
@@ -160,7 +207,7 @@ class NoxLanEngine(context: Context) {
                     bind(InetSocketAddress(0))
                 }
                 fileServerSocket = server
-                registerService(localServiceName, shortPid, server.localPort)
+                registerService(localServiceName, localPeerId, server.localPort)
                 startDiscovery()
                 while (isActive && !server.isClosed) {
                     val client = server.accept()
@@ -183,6 +230,44 @@ class NoxLanEngine(context: Context) {
         }
     }
 
+    /**
+     * Battery hygiene: pauses mDNS discovery/broadcast after a 20s background grace period
+     * (so returning from Android's file picker never wipes discovered peers), without touching active TCP transfers.
+     */
+    fun setAppInBackground(inBackground: Boolean) {
+        synchronized(stateLock) {
+            bgPauseJob?.cancel()
+            bgPauseJob = null
+            if (inBackground) {
+                bgPauseJob = scope.launch {
+                    delay(BG_DISCOVERY_GRACE_MS)
+                    pauseDiscovery()
+                }
+            } else if (discoveryPaused && fileServerSocket != null) {
+                resumeDiscovery()
+            }
+        }
+    }
+
+    private fun pauseDiscovery() {
+        synchronized(stateLock) {
+            if (discoveryPaused) return
+            discoveryPaused = true
+            runCatching { discoveryListener?.let { nsdManager?.stopServiceDiscovery(it) } }
+            discoveryListener = null
+            resolveQueue.clear()
+            resolving.set(false)
+        }
+    }
+
+    private fun resumeDiscovery() {
+        synchronized(stateLock) {
+            if (!discoveryPaused) return
+            discoveryPaused = false
+            startDiscovery()
+        }
+    }
+
     fun stop() {
         synchronized(stateLock) {
             stopInternal(cancelScope = true)
@@ -190,6 +275,8 @@ class NoxLanEngine(context: Context) {
     }
 
     private fun stopInternal(cancelScope: Boolean) {
+        bgPauseJob?.cancel()
+        bgPauseJob = null
         stopVoiceCall()
         runCatching { registrationListener?.let { nsdManager?.unregisterService(it) } }
         runCatching { discoveryListener?.let { nsdManager?.stopServiceDiscovery(it) } }
@@ -202,136 +289,150 @@ class NoxLanEngine(context: Context) {
         fileServerJob?.cancel()
         fileServerJob = null
         _peers.value = emptyList()
+        releaseAllTransferLocks()
         if (cancelScope) {
             scope.cancel()
         }
     }
 
+    private fun acquireTransferLocks() {
+        if (activeTransferLeases.incrementAndGet() == 1) {
+            synchronized(stateLock) {
+                runCatching {
+                    if (wakeLock == null) {
+                        wakeLock = powerManager?.newWakeLock(
+                            AndroidPowerManager.PARTIAL_WAKE_LOCK,
+                            "Nox:LanTransferWakeLock"
+                        )?.apply { setReferenceCounted(false) }
+                    }
+                    if (wakeLock?.isHeld == false) wakeLock?.acquire(15 * 60 * 1000L)
+                }
+                runCatching {
+                    if (wifiLock == null) {
+                        @Suppress("DEPRECATION")
+                        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                        } else {
+                            WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                        }
+                        wifiLock = wifiManager?.createWifiLock(mode, "Nox:LanTransferWifiLock")
+                            ?.apply { setReferenceCounted(false) }
+                    }
+                    if (wifiLock?.isHeld == false) wifiLock?.acquire()
+                }
+            }
+        }
+    }
+
+    private fun releaseTransferLocks() {
+        if (activeTransferLeases.decrementAndGet().coerceAtLeast(0) == 0) {
+            releaseAllTransferLocks()
+        }
+    }
+
+    private fun releaseAllTransferLocks() {
+        synchronized(stateLock) {
+            runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
+            runCatching { if (wifiLock?.isHeld == true) wifiLock?.release() }
+        }
+    }
+
     /**
-     * Streams any file directly from Android content Uri (up to 100 GB) over encrypted LAN TCP
-     * without loading the file into RAM or copying it first.
+     * Streams any file directly from Android content Uri (up to 100 GB) over Ephemeral X25519 + AES-256-GCM LAN TCP.
      */
     suspend fun sendUriFile(
         peer: LanPeer,
         uri: Uri,
-        sharedSecret: ByteArray = defaultLanKey(peer.peerId),
         onProgress: (Long, Long) -> Unit = { _, _ -> },
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            val (fileName, fileSize) = queryUriMeta(uri)
-            require(fileSize in 1L..MAX_LAN_FILE_BYTES) {
-                "Размер файла вне допустимого диапазона (до 100 ГБ)"
-            }
-            val transferId = UUID.randomUUID().toString()
-            updateTransfer(LanTransferProgress(transferId, fileName, 0L, fileSize, isOutgoing = true))
+        val transferId = UUID.randomUUID().toString()
+        var fileName = "nox_file.bin"
+        var fileSize = 0L
+        acquireTransferLocks()
+        try {
+            runCatching {
+                val meta = queryUriMeta(uri)
+                fileName = meta.first
+                fileSize = meta.second
+                require(fileSize in 1L..MAX_LAN_FILE_BYTES) {
+                    "Размер файла вне допустимого диапазона (до 100 ГБ)"
+                }
+                updateTransfer(LanTransferProgress(transferId, fileName, 0L, fileSize, isOutgoing = true))
 
-            val keySpec = deriveAesKey(sharedSecret)
-            val baseNonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
+                val socket = Socket()
+                socket.sendBufferSize = TCP_BUFFER_BYTES
+                socket.tcpNoDelay = true
+                socket.soTimeout = TCP_READ_TIMEOUT_MS
+                socket.connect(InetSocketAddress(peer.host, peer.port), TCP_CONNECT_TIMEOUT_MS)
 
-            val socket = Socket()
-            socket.sendBufferSize = TCP_BUFFER_BYTES
-            socket.tcpNoDelay = true
-            socket.soTimeout = TCP_READ_TIMEOUT_MS
-            socket.connect(InetSocketAddress(peer.host, peer.port), TCP_CONNECT_TIMEOUT_MS)
+                socket.use { s ->
+                    val out = DataOutputStream(BufferedOutputStream(s.getOutputStream(), CHUNK_SIZE))
+                    val inp = DataInputStream(BufferedInputStream(s.getInputStream()))
+                    val keys = performClientHandshake(inp, out, FRAME_FILE, peer.peerId)
 
-            socket.use { s ->
-                val out = DataOutputStream(BufferedOutputStream(s.getOutputStream(), CHUNK_SIZE))
-                out.writeByte(FRAME_FILE.toInt())
-                out.write(baseNonce)
-                out.writeUTF(fileName)
-                out.writeLong(fileSize)
+                    // Chunk 0: encrypted metadata header (filename + size hidden from sniffers)
+                    val metaBytes = ByteArrayOutputStream().use { bos ->
+                        DataOutputStream(bos).apply {
+                            writeUTF(fileName)
+                            writeLong(fileSize)
+                            flush()
+                        }
+                        bos.toByteArray()
+                    }
+                    val encHeader = encryptChunk(keys.txKey, keys.txIv, 0L, keys.transcriptHash, CHUNK_FLAG_HEADER, metaBytes, metaBytes.size)
+                    out.writeInt(encHeader.size)
+                    out.write(encHeader)
 
-                val plainBuf = ByteArray(CHUNK_SIZE)
-                var sent = 0L
-                var chunkIndex = 0L
-                var lastUiUpdate = 0L
+                    val plainBuf = ByteArray(CHUNK_SIZE)
+                    var sent = 0L
+                    var chunkIndex = 1L
+                    var lastUiUpdate = 0L
 
-                val stream = appContext.contentResolver.openInputStream(uri)
-                    ?: error("Не удалось открыть файл")
-                stream.use { input ->
-                    while (true) {
-                        val read = input.read(plainBuf)
-                        if (read <= 0) break
-                        val encrypted = encryptChunk(keySpec, baseNonce, chunkIndex++, plainBuf, read)
-                        out.writeInt(encrypted.size)
-                        out.write(encrypted)
-                        sent += read
-                        val now = System.currentTimeMillis()
-                        if (now - lastUiUpdate >= 180L || sent >= fileSize) {
-                            lastUiUpdate = now
-                            onProgress(sent, fileSize)
-                            updateTransfer(LanTransferProgress(transferId, fileName, sent, fileSize, isOutgoing = true))
+                    val stream = appContext.contentResolver.openInputStream(uri)
+                        ?: error("Не удалось открыть файл")
+                    stream.use { input ->
+                        while (true) {
+                            val read = input.read(plainBuf)
+                            if (read <= 0) break
+                            val isFinal = (sent + read) >= fileSize
+                            val flag = if (isFinal) CHUNK_FLAG_FINAL else CHUNK_FLAG_DATA
+                            val encrypted = encryptChunk(keys.txKey, keys.txIv, chunkIndex++, keys.transcriptHash, flag, plainBuf, read)
+                            out.writeByte(flag.toInt())
+                            out.writeInt(encrypted.size)
+                            out.write(encrypted)
+                            sent += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastUiUpdate >= 150L || sent >= fileSize) {
+                                lastUiUpdate = now
+                                onProgress(sent, fileSize)
+                                updateTransfer(LanTransferProgress(transferId, fileName, sent, fileSize, isOutgoing = true))
+                            }
                         }
                     }
+                    out.writeByte(0x7F) // explicit EOF marker
+                    out.flush()
+                    updateTransfer(LanTransferProgress(transferId, fileName, sent, fileSize, isOutgoing = true, completed = true))
                 }
-                out.writeInt(0) // EOF marker
-                out.flush()
-                updateTransfer(LanTransferProgress(transferId, fileName, sent, fileSize, isOutgoing = true, completed = true))
+            }.onFailure { err ->
+                updateTransfer(LanTransferProgress(transferId, fileName, 0L, fileSize, isOutgoing = true, error = err.message))
             }
+        } finally {
+            releaseTransferLocks()
         }
     }
 
-    /** Sends a local File over encrypted LAN TCP (up to 100 GB, zero OOM). */
-    suspend fun sendFile(
-        peer: LanPeer,
-        file: File,
-        sharedSecret: ByteArray = defaultLanKey(peer.peerId),
-        onProgress: (Long, Long) -> Unit = { _, _ -> },
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
-            val fileSize = file.length()
-            require(file.exists() && fileSize in 1L..MAX_LAN_FILE_BYTES) { "Файл недоступен или > 100 ГБ" }
-            val transferId = UUID.randomUUID().toString()
-            val keySpec = deriveAesKey(sharedSecret)
-            val baseNonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
-
-            val socket = Socket()
-            socket.sendBufferSize = TCP_BUFFER_BYTES
-            socket.tcpNoDelay = true
-            socket.soTimeout = TCP_READ_TIMEOUT_MS
-            socket.connect(InetSocketAddress(peer.host, peer.port), TCP_CONNECT_TIMEOUT_MS)
-
-            socket.use { s ->
-                val out = DataOutputStream(BufferedOutputStream(s.getOutputStream(), CHUNK_SIZE))
-                out.writeByte(FRAME_FILE.toInt())
-                out.write(baseNonce)
-                out.writeUTF(file.name)
-                out.writeLong(fileSize)
-
-                val plainBuf = ByteArray(CHUNK_SIZE)
-                var sent = 0L
-                var chunkIndex = 0L
-                var lastUiUpdate = 0L
-
-                FileInputStream(file).use { input ->
-                    while (true) {
-                        val read = input.read(plainBuf)
-                        if (read <= 0) break
-                        val encrypted = encryptChunk(keySpec, baseNonce, chunkIndex++, plainBuf, read)
-                        out.writeInt(encrypted.size)
-                        out.write(encrypted)
-                        sent += read
-                        val now = System.currentTimeMillis()
-                        if (now - lastUiUpdate >= 180L || sent >= fileSize) {
-                            lastUiUpdate = now
-                            onProgress(sent, fileSize)
-                            updateTransfer(LanTransferProgress(transferId, file.name, sent, fileSize, isOutgoing = true))
-                        }
-                    }
-                }
-                out.writeInt(0)
-                out.flush()
-                updateTransfer(LanTransferProgress(transferId, file.name, sent, fileSize, isOutgoing = true, completed = true))
-            }
+    /** Sends an encrypted & signed control packet (e.g. DELETE_MESSAGE) to specific or all LAN peers. */
+    fun broadcastControlPacket(payload: ByteArray, targetPeerId: String? = null) {
+        val idProv = identityProvider
+        val signedPayload = buildSignedControlEnvelope(payload, idProv) ?: return
+        val targets = if (!targetPeerId.isNullOrBlank()) {
+            _peers.value.filter { it.peerId.equals(targetPeerId, ignoreCase = true) || it.peerId.startsWith(targetPeerId.take(8), ignoreCase = true) }
+        } else {
+            _peers.value
         }
-    }
-
-    /** Broadcasts a signed control packet (e.g. DELETE_MESSAGE) to all discovered LAN peers. */
-    fun broadcastControlPacket(payload: ByteArray) {
-        val currentPeers = _peers.value
-        if (currentPeers.isEmpty()) return
+        if (targets.isEmpty()) return
         scope.launch {
-            currentPeers.forEach { peer ->
+            targets.forEach { peer ->
                 launch {
                     runCatching {
                         Socket().use { s ->
@@ -339,130 +440,15 @@ class NoxLanEngine(context: Context) {
                             s.soTimeout = 5_000
                             s.connect(InetSocketAddress(peer.host, peer.port), 3_000)
                             val out = DataOutputStream(BufferedOutputStream(s.getOutputStream()))
-                            out.writeByte(FRAME_CONTROL.toInt())
-                            out.writeInt(payload.size)
-                            out.write(payload)
+                            val inp = DataInputStream(BufferedInputStream(s.getInputStream()))
+                            val keys = performClientHandshake(inp, out, FRAME_CONTROL, peer.peerId)
+                            val enc = encryptChunk(keys.txKey, keys.txIv, 0L, keys.transcriptHash, CHUNK_FLAG_FINAL, signedPayload, signedPayload.size)
+                            out.writeInt(enc.size)
+                            out.write(enc)
                             out.flush()
                         }
                     }
                 }
-            }
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    fun startVoiceCall(
-        remoteHost: String,
-        remotePort: Int = VOICE_PORT,
-        sharedSecret: ByteArray = defaultLanKey(remoteHost),
-    ) {
-        if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            Log.w(TAG, "RECORD_AUDIO not granted; cannot start LAN voice call")
-            return
-        }
-        if (!voiceActive.compareAndSet(false, true)) return
-        _inCall.value = true
-
-        voiceJob = scope.launch {
-            var socket: DatagramSocket? = null
-            var recorder: AudioRecord? = null
-            var player: AudioTrack? = null
-            try {
-                val keySpec = deriveAesKey(sharedSecret)
-                val remoteAddr = InetAddress.getByName(remoteHost)
-                socket = DatagramSocket(VOICE_PORT).apply {
-                    reuseAddress = true
-                    soTimeout = 1_000
-                }
-                voiceSocket = socket
-
-                val minRec = AudioRecord.getMinBufferSize(
-                    SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
-                ).coerceAtLeast(FRAME_BYTES * 2)
-                val minPlay = AudioTrack.getMinBufferSize(
-                    SAMPLE_RATE, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT
-                ).coerceAtLeast(FRAME_BYTES * 2)
-
-                recorder = AudioRecord(
-                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-                    SAMPLE_RATE,
-                    AudioFormat.CHANNEL_IN_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                    minRec,
-                )
-                player = AudioTrack.Builder()
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                            .build()
-                    )
-                    .setAudioFormat(
-                        AudioFormat.Builder()
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .setSampleRate(SAMPLE_RATE)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                            .build()
-                    )
-                    .setBufferSizeInBytes(minPlay)
-                    .setTransferMode(AudioTrack.MODE_STREAM)
-                    .build()
-
-                check(recorder.state == AudioRecord.STATE_INITIALIZED) { "AudioRecord init failed" }
-                check(player.state == AudioTrack.STATE_INITIALIZED) { "AudioTrack init failed" }
-
-                recorder.startRecording()
-                player.play()
-
-                val baseNonce = ByteArray(12).also { SecureRandom().nextBytes(it) }
-                val txSeq = AtomicLong(0L)
-                val txJob = launch {
-                    val pcm = ByteArray(FRAME_BYTES)
-                    while (isActive && voiceActive.get()) {
-                        val n = recorder.read(pcm, 0, pcm.size)
-                        if (n > 0) {
-                            val seq = txSeq.getAndIncrement()
-                            val cipherBytes = encryptChunk(keySpec, baseNonce, seq, pcm, n)
-                            val packetBuf = ByteBuffer.allocate(12 + 8 + cipherBytes.size)
-                                .put(baseNonce)
-                                .putLong(seq)
-                                .put(cipherBytes)
-                                .array()
-                            socket.send(DatagramPacket(packetBuf, packetBuf.size, remoteAddr, remotePort))
-                        }
-                    }
-                }
-
-                val rxBuf = ByteArray(FRAME_BYTES + 128)
-                var highestRxSeq = -1L
-                while (isActive && voiceActive.get()) {
-                    val pkt = DatagramPacket(rxBuf, rxBuf.size)
-                    try {
-                        socket.receive(pkt)
-                    } catch (_: java.net.SocketTimeoutException) {
-                        continue
-                    }
-                    // Strict peer IP verification + AEAD authentication + replay guard
-                    if (pkt.address != remoteAddr || pkt.length <= 20) continue
-                    val bb = ByteBuffer.wrap(pkt.data, 0, pkt.length)
-                    val peerNonce = ByteArray(12).also { bb.get(it) }
-                    val seq = bb.long
-                    if (seq <= highestRxSeq) continue
-                    val enc = ByteArray(bb.remaining()).also { bb.get(it) }
-                    val pcm = runCatching { decryptChunk(keySpec, peerNonce, seq, enc) }.getOrNull() ?: continue
-                    highestRxSeq = seq
-                    player.write(pcm, 0, pcm.size)
-                }
-                txJob.cancel()
-            } catch (e: Exception) {
-                Log.w(TAG, "LAN voice call ended: ${e.message}")
-            } finally {
-                runCatching { recorder?.stop(); recorder?.release() }
-                runCatching { player?.stop(); player?.release() }
-                runCatching { socket?.close() }
-                voiceSocket = null
-                voiceActive.set(false)
-                _inCall.value = false
             }
         }
     }
@@ -476,99 +462,361 @@ class NoxLanEngine(context: Context) {
         voiceJob = null
     }
 
-    private fun handleIncomingConnection(client: Socket, dir: File, onFileReceived: (File) -> Unit) {
+    private fun handleIncomingConnection(
+        client: Socket,
+        dir: File,
+        onFileReceived: (String, File) -> Unit,
+    ) {
         client.use { socket ->
             socket.receiveBufferSize = TCP_BUFFER_BYTES
             socket.soTimeout = TCP_READ_TIMEOUT_MS
             val inp = DataInputStream(BufferedInputStream(socket.getInputStream(), CHUNK_SIZE))
-            val frameType = inp.readByte()
-            when (frameType) {
+            val out = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
+
+            val version = inp.readByte()
+            if (version != PROTO_VERSION) {
+                Log.w(TAG, "Rejected unsupported LAN protocol version: $version")
+                return
+            }
+            val purpose = inp.readByte()
+            val keys = performServerHandshake(inp, out, purpose) ?: return
+
+            when (purpose) {
                 FRAME_CONTROL -> {
-                    val len = inp.readInt()
-                    if (len in 1..65_536) {
-                        val payload = ByteArray(len)
-                        inp.readFully(payload)
-                        onControlPacketCallback?.invoke(payload)
+                    val encLen = inp.readInt()
+                    if (encLen in 1..65_536) {
+                        val enc = ByteArray(encLen)
+                        inp.readFully(enc)
+                        val plain = decryptChunk(keys.rxKey, keys.rxIv, 0L, keys.transcriptHash, CHUNK_FLAG_FINAL, enc)
+                        verifyAndExtractControlEnvelope(plain, keys.remotePeerId, identityProvider)?.let { verifiedPayload ->
+                            onControlPacketCallback?.invoke(keys.remotePeerId, keys.authenticated, verifiedPayload)
+                        }
                     }
                 }
-                FRAME_FILE -> handleIncomingEncryptedFile(inp, dir, onFileReceived)
-                else -> Log.w(TAG, "Unknown LAN frame type: $frameType")
+                FRAME_FILE -> handleIncomingEncryptedFile(inp, keys, dir, onFileReceived)
+                else -> Log.w(TAG, "Unknown LAN frame purpose: $purpose")
             }
         }
     }
 
-    private fun handleIncomingEncryptedFile(inp: DataInputStream, dir: File, onReceived: (File) -> Unit) {
-        val baseNonce = ByteArray(12)
-        inp.readFully(baseNonce)
-        val rawName = inp.readUTF()
-        val declaredSize = inp.readLong()
-        if (declaredSize <= 0L || declaredSize > MAX_LAN_FILE_BYTES) {
-            Log.w(TAG, "Rejected LAN file with invalid size: $declaredSize")
-            return
-        }
-
-        // Check available disk space before writing
-        val availableBytes = runCatching { StatFs(dir.absolutePath).availableBytes }.getOrDefault(0L)
-        if (availableBytes < declaredSize + 32L * 1024L * 1024L) {
-            Log.w(TAG, "Insufficient disk space for LAN file ($declaredSize bytes)")
-            return
-        }
-
-        val sanitized = File(rawName).name
-            .replace(Regex("[\\\\/:*?\"<>|]"), "_")
-            .trim('.')
-            .ifBlank { "nox_${System.currentTimeMillis()}.bin" }
-        val uniqueName = "${System.currentTimeMillis()}_$sanitized"
-        val canonicalDir = dir.canonicalFile
-        val partFile = File(canonicalDir, "$uniqueName.part").canonicalFile
-        val finalFile = File(canonicalDir, uniqueName).canonicalFile
-        if (partFile.parentFile != canonicalDir || finalFile.parentFile != canonicalDir) {
-            Log.w(TAG, "Blocked path traversal attempt: $rawName")
-            return
-        }
-
+    private fun handleIncomingEncryptedFile(
+        inp: DataInputStream,
+        keys: HandshakeKeys,
+        dir: File,
+        onReceived: (String, File) -> Unit,
+    ) {
+        acquireTransferLocks()
         val transferId = UUID.randomUUID().toString()
-        val keySpec = deriveAesKey(defaultLanKey(localServiceName.substringAfterLast('-')))
+        var sanitized = "nox_file.bin"
+        var declaredSize = 0L
         var received = 0L
-        var chunkIndex = 0L
-        var lastUiUpdate = 0L
-
+        var partFile: File? = null
         try {
-            FileOutputStream(partFile).use { out ->
+            val headerLen = inp.readInt()
+            if (headerLen !in 16..4096) return
+            val encHeader = ByteArray(headerLen)
+            inp.readFully(encHeader)
+            val headerPlain = decryptChunk(keys.rxKey, keys.rxIv, 0L, keys.transcriptHash, CHUNK_FLAG_HEADER, encHeader)
+            val metaIn = DataInputStream(ByteArrayInputStream(headerPlain))
+            val rawName = metaIn.readUTF()
+            declaredSize = metaIn.readLong()
+            if (declaredSize <= 0L || declaredSize > MAX_LAN_FILE_BYTES) return
+
+            val availableBytes = runCatching { StatFs(dir.absolutePath).availableBytes }.getOrDefault(0L)
+            if (availableBytes < declaredSize + 32L * 1024L * 1024L) return
+
+            sanitized = File(rawName).name
+                .replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                .trim('.')
+                .ifBlank { "nox_${System.currentTimeMillis()}.bin" }
+            val uniqueName = "${System.currentTimeMillis()}_$sanitized"
+            val canonicalDir = dir.canonicalFile
+            val pf = File(canonicalDir, "$uniqueName.part").canonicalFile
+            val finalFile = File(canonicalDir, uniqueName).canonicalFile
+            if (pf.parentFile != canonicalDir || finalFile.parentFile != canonicalDir) return
+            partFile = pf
+
+            var chunkIndex = 1L
+            var sawFinal = false
+            var lastUiUpdate = 0L
+
+            FileOutputStream(pf).use { out ->
                 while (true) {
+                    val flag = inp.readByte()
+                    if (flag == 0x7F.toByte()) break
+                    if (flag != CHUNK_FLAG_DATA && flag != CHUNK_FLAG_FINAL) {
+                        throw IllegalStateException("Unexpected chunk flag: $flag")
+                    }
                     val cipherLen = inp.readInt()
-                    if (cipherLen == 0) break
-                    if (cipherLen < 0 || cipherLen > CHUNK_SIZE + 64) {
+                    if (cipherLen <= 0 || cipherLen > CHUNK_SIZE + 64) {
                         throw IllegalStateException("Invalid encrypted chunk size: $cipherLen")
                     }
                     val enc = ByteArray(cipherLen)
                     inp.readFully(enc)
-                    val plain = decryptChunk(keySpec, baseNonce, chunkIndex++, enc)
+                    val plain = decryptChunk(keys.rxKey, keys.rxIv, chunkIndex++, keys.transcriptHash, flag, enc)
                     out.write(plain)
                     received += plain.size
                     if (received > declaredSize) {
                         throw IllegalStateException("Received bytes exceed declared size")
                     }
+                    if (flag == CHUNK_FLAG_FINAL) sawFinal = true
                     val now = System.currentTimeMillis()
-                    if (now - lastUiUpdate >= 180L || received >= declaredSize) {
+                    if (now - lastUiUpdate >= 150L || received >= declaredSize) {
                         lastUiUpdate = now
                         updateTransfer(LanTransferProgress(transferId, sanitized, received, declaredSize, isOutgoing = false))
                     }
                 }
             }
-            if (received == declaredSize && partFile.renameTo(finalFile)) {
+            if (sawFinal && received == declaredSize && pf.renameTo(finalFile)) {
                 updateTransfer(LanTransferProgress(transferId, sanitized, received, declaredSize, isOutgoing = false, completed = true))
-                onReceived(finalFile)
+                onReceived(keys.remotePeerId, finalFile)
             } else {
-                partFile.delete()
+                pf.delete()
                 updateTransfer(LanTransferProgress(transferId, sanitized, received, declaredSize, isOutgoing = false, error = "Неполная передача"))
             }
         } catch (e: Exception) {
-            partFile.delete()
-            Log.w(TAG, "LAN file receive failed: ${e.message}")
+            partFile?.delete()
+            Log.w(TAG, "LAN encrypted file receive failed: ${e.message}")
             updateTransfer(LanTransferProgress(transferId, sanitized, received, declaredSize, isOutgoing = false, error = e.message))
+        } finally {
+            releaseTransferLocks()
         }
     }
+
+    // MARK: - 1-RTT Ephemeral X25519 + Ed25519 + HKDF-SHA256 Handshake
+
+    private fun performClientHandshake(
+        inp: DataInputStream,
+        out: DataOutputStream,
+        purpose: Byte,
+        targetPeerId: String,
+    ): HandshakeKeys {
+        val ephPriv = ByteArray(X25519.SCALAR_SIZE)
+        val ephPub = ByteArray(X25519.POINT_SIZE)
+        X25519.generatePrivateKey(secureRandom, ephPriv)
+        X25519.generatePublicKey(ephPriv, 0, ephPub, 0)
+
+        val nonceI = ByteArray(16).also { secureRandom.nextBytes(it) }
+        val ts = System.currentTimeMillis()
+        val idProv = identityProvider
+        val myIdBytes = localPeerId.toByteArray(Charsets.UTF_8)
+
+        val helloBody = ByteArrayOutputStream().use { bos ->
+            DataOutputStream(bos).apply {
+                writeByte(PROTO_VERSION.toInt())
+                writeByte(purpose.toInt())
+                writeShort(myIdBytes.size)
+                write(myIdBytes)
+                write(ephPub)
+                write(nonceI)
+                writeLong(ts)
+                flush()
+            }
+            bos.toByteArray()
+        }
+        val sigI = idProv?.signEd25519("NOX_LAN_V3_I".toByteArray() + helloBody) ?: ByteArray(0)
+
+        out.write(helloBody)
+        out.writeShort(sigI.size)
+        if (sigI.isNotEmpty()) out.write(sigI)
+        out.flush()
+
+        val peerIdLen = inp.readUnsignedShort()
+        require(peerIdLen in 1..64) { "Invalid server peerId length" }
+        val peerIdBytes = ByteArray(peerIdLen).also { inp.readFully(it) }
+        val remotePeerId = peerIdBytes.toString(Charsets.UTF_8)
+        val ephPubR = ByteArray(X25519.POINT_SIZE).also { inp.readFully(it) }
+        val nonceR = ByteArray(16).also { inp.readFully(it) }
+        val sigRLen = inp.readUnsignedShort()
+        require(sigRLen in 0..128) { "Invalid server signature length" }
+        val sigR = ByteArray(sigRLen).also { if (sigRLen > 0) inp.readFully(it) }
+
+        val transcriptHash = MessageDigest.getInstance("SHA-256").run {
+            update("NOX_LAN_V3_TR".toByteArray())
+            update(helloBody)
+            update(sigI)
+            update(peerIdBytes)
+            update(ephPubR)
+            update(nonceR)
+            digest()
+        }
+
+        // Strict Ed25519 MITM verification whenever the remote peer has a known trusted signing key
+        val trustedKey = idProv?.resolveTrustedSigningKey(targetPeerId)
+            ?: idProv?.resolveTrustedSigningKey(remotePeerId)
+        val authenticated = if (trustedKey != null) {
+            val ok = sigR.size == 64 && idProv?.verifyEd25519(sigR, "NOX_LAN_V3_R".toByteArray() + transcriptHash, trustedKey) == true
+            require(ok) { "LAN peer failed Ed25519 identity verification (possible MITM)" }
+            true
+        } else {
+            false
+        }
+
+        val shared = ByteArray(X25519.POINT_SIZE)
+        try {
+            val ok = X25519.calculateAgreement(ephPriv, 0, ephPubR, 0, shared, 0)
+            require(ok && shared.any { it != 0.toByte() }) { "Invalid X25519 peer public key" }
+            val (keyI2R, ivI2R, keyR2I, ivR2I) = deriveSessionKeys(shared, transcriptHash)
+            return HandshakeKeys(remotePeerId, authenticated, transcriptHash, keyI2R, ivI2R, keyR2I, ivR2I)
+        } finally {
+            Arrays.fill(ephPriv, 0)
+            Arrays.fill(shared, 0)
+        }
+    }
+
+    private fun performServerHandshake(
+        inp: DataInputStream,
+        out: DataOutputStream,
+        purpose: Byte,
+    ): HandshakeKeys? {
+        val peerIdLen = inp.readUnsignedShort()
+        if (peerIdLen !in 1..64) return null
+        val peerIdBytes = ByteArray(peerIdLen).also { inp.readFully(it) }
+        val remotePeerId = peerIdBytes.toString(Charsets.UTF_8)
+        val ephPubI = ByteArray(X25519.POINT_SIZE).also { inp.readFully(it) }
+        val nonceI = ByteArray(16).also { inp.readFully(it) }
+        val ts = inp.readLong()
+        if (kotlin.math.abs(System.currentTimeMillis() - ts) > 120_000L) return null
+
+        val sigILen = inp.readUnsignedShort()
+        if (sigILen !in 0..128) return null
+        val sigI = ByteArray(sigILen).also { if (sigILen > 0) inp.readFully(it) }
+
+        val helloBody = ByteArrayOutputStream().use { bos ->
+            DataOutputStream(bos).apply {
+                writeByte(PROTO_VERSION.toInt())
+                writeByte(purpose.toInt())
+                writeShort(peerIdBytes.size)
+                write(peerIdBytes)
+                write(ephPubI)
+                write(nonceI)
+                writeLong(ts)
+                flush()
+            }
+            bos.toByteArray()
+        }
+
+        val idProv = identityProvider
+        val trustedKey = idProv?.resolveTrustedSigningKey(remotePeerId)
+        val authenticated = if (trustedKey != null) {
+            if (sigI.size != 64 || idProv?.verifyEd25519(sigI, "NOX_LAN_V3_I".toByteArray() + helloBody, trustedKey) != true) {
+                Log.w(TAG, "Rejected LAN client failing Ed25519 verification")
+                return null
+            }
+            true
+        } else {
+            false
+        }
+
+        val ephPrivR = ByteArray(X25519.SCALAR_SIZE)
+        val ephPubR = ByteArray(X25519.POINT_SIZE)
+        X25519.generatePrivateKey(secureRandom, ephPrivR)
+        X25519.generatePublicKey(ephPrivR, 0, ephPubR, 0)
+        val nonceR = ByteArray(16).also { secureRandom.nextBytes(it) }
+        val myIdBytes = localPeerId.toByteArray(Charsets.UTF_8)
+
+        val transcriptHash = MessageDigest.getInstance("SHA-256").run {
+            update("NOX_LAN_V3_TR".toByteArray())
+            update(helloBody)
+            update(sigI)
+            update(myIdBytes)
+            update(ephPubR)
+            update(nonceR)
+            digest()
+        }
+        val sigR = idProv?.signEd25519("NOX_LAN_V3_R".toByteArray() + transcriptHash) ?: ByteArray(0)
+
+        out.writeShort(myIdBytes.size)
+        out.write(myIdBytes)
+        out.write(ephPubR)
+        out.write(nonceR)
+        out.writeShort(sigR.size)
+        if (sigR.isNotEmpty()) out.write(sigR)
+        out.flush()
+
+        val shared = ByteArray(X25519.POINT_SIZE)
+        try {
+            val ok = X25519.calculateAgreement(ephPrivR, 0, ephPubI, 0, shared, 0)
+            if (!ok || shared.all { it == 0.toByte() }) return null
+            val (keyI2R, ivI2R, keyR2I, ivR2I) = deriveSessionKeys(shared, transcriptHash)
+            return HandshakeKeys(remotePeerId, authenticated, transcriptHash, keyR2I, ivR2I, keyI2R, ivI2R)
+        } finally {
+            Arrays.fill(ephPrivR, 0)
+            Arrays.fill(shared, 0)
+        }
+    }
+
+    private data class DerivedSession(
+        val keyI2R: SecretKeySpec,
+        val ivI2R: ByteArray,
+        val keyR2I: SecretKeySpec,
+        val ivR2I: ByteArray,
+    )
+
+    private fun deriveSessionKeys(shared: ByteArray, salt: ByteArray): DerivedSession {
+        fun hkdf(info: String, len: Int): ByteArray {
+            val gen = HKDFBytesGenerator(SHA256Digest())
+            gen.init(HKDFParameters(shared, salt, info.toByteArray(Charsets.UTF_8)))
+            return ByteArray(len).also { gen.generateBytes(it, 0, len) }
+        }
+        return DerivedSession(
+            keyI2R = SecretKeySpec(hkdf("NOX_LAN_V3_KEY_I2R", 32), "AES"),
+            ivI2R = hkdf("NOX_LAN_V3_IV_I2R", 12),
+            keyR2I = SecretKeySpec(hkdf("NOX_LAN_V3_KEY_R2I", 32), "AES"),
+            ivR2I = hkdf("NOX_LAN_V3_IV_R2I", 12),
+        )
+    }
+
+    private fun buildSignedControlEnvelope(payload: ByteArray, idProv: LanIdentityProvider?): ByteArray? {
+        val ts = System.currentTimeMillis()
+        val body = ByteArrayOutputStream().use { bos ->
+            DataOutputStream(bos).apply {
+                writeLong(ts)
+                writeInt(payload.size)
+                write(payload)
+                flush()
+            }
+            bos.toByteArray()
+        }
+        val sig = idProv?.signEd25519("NOX_CTRL_V1".toByteArray() + body) ?: ByteArray(0)
+        return ByteArrayOutputStream().use { bos ->
+            DataOutputStream(bos).apply {
+                writeInt(body.size)
+                write(body)
+                writeShort(sig.size)
+                if (sig.isNotEmpty()) write(sig)
+                flush()
+            }
+            bos.toByteArray()
+        }
+    }
+
+    private fun verifyAndExtractControlEnvelope(
+        envelope: ByteArray,
+        remotePeerId: String,
+        idProv: LanIdentityProvider?,
+    ): ByteArray? = runCatching {
+        val inp = DataInputStream(ByteArrayInputStream(envelope))
+        val bodyLen = inp.readInt()
+        if (bodyLen !in 12..65_000) return null
+        val body = ByteArray(bodyLen).also { inp.readFully(it) }
+        val sigLen = inp.readUnsignedShort()
+        val sig = ByteArray(sigLen).also { if (sigLen > 0) inp.readFully(it) }
+
+        val trustedKey = idProv?.resolveTrustedSigningKey(remotePeerId)
+        if (trustedKey != null) {
+            if (sig.size != 64 || idProv?.verifyEd25519(sig, "NOX_CTRL_V1".toByteArray() + body, trustedKey) != true) {
+                Log.w(TAG, "Rejected forged LAN control packet from $remotePeerId")
+                return null
+            }
+        }
+        val bodyIn = DataInputStream(ByteArrayInputStream(body))
+        val ts = bodyIn.readLong()
+        if (kotlin.math.abs(System.currentTimeMillis() - ts) > 300_000L) return null
+        val payloadLen = bodyIn.readInt()
+        if (payloadLen !in 1..64_000) return null
+        ByteArray(payloadLen).also { bodyIn.readFully(it) }
+    }.getOrNull()
 
     private fun queryUriMeta(uri: Uri): Pair<String, Long> {
         var name = "nox_${System.currentTimeMillis()}.bin"
@@ -593,14 +841,6 @@ class NoxLanEngine(context: Context) {
         _transfers.update { current -> current + (progress.transferId to progress) }
     }
 
-    private fun defaultLanKey(peerHint: String): ByteArray =
-        MessageDigest.getInstance("SHA-256").digest("NOX_LAN_V2:$peerHint".toByteArray(Charsets.UTF_8))
-
-    private fun deriveAesKey(secret: ByteArray): SecretKeySpec {
-        val digest = MessageDigest.getInstance("SHA-256").digest(secret)
-        return SecretKeySpec(digest, "AES")
-    }
-
     private fun chunkNonce(baseNonce: ByteArray, index: Long): ByteArray {
         val nonce = baseNonce.copyOf(12)
         for (i in 0 until 8) {
@@ -609,15 +849,39 @@ class NoxLanEngine(context: Context) {
         return nonce
     }
 
-    private fun encryptChunk(key: SecretKeySpec, baseNonce: ByteArray, index: Long, data: ByteArray, len: Int): ByteArray {
+    private fun chunkAad(transcriptHash: ByteArray, flag: Byte, index: Long): ByteArray =
+        ByteBuffer.allocate(transcriptHash.size + 1 + 8)
+            .put(transcriptHash)
+            .put(flag)
+            .putLong(index)
+            .array()
+
+    private fun encryptChunk(
+        key: SecretKeySpec,
+        baseNonce: ByteArray,
+        index: Long,
+        transcriptHash: ByteArray,
+        flag: Byte,
+        data: ByteArray,
+        len: Int,
+    ): ByteArray {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, chunkNonce(baseNonce, index)))
+        cipher.updateAAD(chunkAad(transcriptHash, flag, index))
         return cipher.doFinal(data, 0, len)
     }
 
-    private fun decryptChunk(key: SecretKeySpec, baseNonce: ByteArray, index: Long, data: ByteArray): ByteArray {
+    private fun decryptChunk(
+        key: SecretKeySpec,
+        baseNonce: ByteArray,
+        index: Long,
+        transcriptHash: ByteArray,
+        flag: Byte,
+        data: ByteArray,
+    ): ByteArray {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, chunkNonce(baseNonce, index)))
+        cipher.updateAAD(chunkAad(transcriptHash, flag, index))
         return cipher.doFinal(data)
     }
 
@@ -678,7 +942,7 @@ class NoxLanEngine(context: Context) {
                         val pid = info.attributes["pid"]?.toString(Charsets.UTF_8)
                             ?: info.serviceName.substringAfterLast('-')
                         val peer = LanPeer(info.serviceName, pid, host, info.port)
-                        _peers.update { list -> list.filterNot { it.serviceName == peer.serviceName } + peer }
+                        _peers.update { list -> list.filterNot { it.serviceName == peer.serviceName && it.host == peer.host } + peer }
                     }
                     resolving.set(false)
                     drainResolveQueue()

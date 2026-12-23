@@ -393,6 +393,11 @@ private fun AppearanceGroup() {
             }
         )
         PaperDivider(startInset = PaperRowDividerInset)
+        val previewDark = when (themePref) {
+            ThemePreference.Dark -> true
+            ThemePreference.Light -> false
+            ThemePreference.System -> androidx.compose.foundation.isSystemInDarkTheme()
+        }
         androidx.compose.foundation.lazy.LazyRow(
             modifier = Modifier
                 .fillMaxWidth()
@@ -403,7 +408,7 @@ private fun AppearanceGroup() {
             items(ChatUiMode.entries.size) { idx ->
                 val mode = ChatUiMode.entries[idx]
                 val previewPalette = com.bitchat.android.ui.theme.paperPaletteFor(
-                    darkTheme = themePref != ThemePreference.Light,
+                    darkTheme = previewDark,
                     mode = mode
                 )
                 val isSelected = mode == chatUiMode
@@ -414,30 +419,31 @@ private fun AppearanceGroup() {
                 }
                 Column(
                     modifier = Modifier
-                        .width(74.dp)
+                        .widthIn(min = 82.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(previewPalette.paper)
                         .border(
                             width = if (isSelected) 2.dp else 1.dp,
-                            color = if (isSelected) previewPalette.action else previewPalette.hairline,
+                            color = if (isSelected) previewPalette.sectionLabel else LocalPaperPalette.current.hairline,
                             shape = RoundedCornerShape(14.dp)
                         )
                         .clickable { ChatUiModeManager.set(context, mode) }
-                        .padding(8.dp),
+                        .padding(horizontal = 10.dp, vertical = 9.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(0.75f)
+                            .width(46.dp)
                             .height(10.dp)
                             .align(Alignment.Start)
                             .clip(RoundedCornerShape(5.dp))
                             .background(previewPalette.card)
+                            .border(0.75.dp, previewPalette.hairline, RoundedCornerShape(5.dp))
                     )
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(0.75f)
+                            .width(46.dp)
                             .height(10.dp)
                             .align(Alignment.End)
                             .clip(RoundedCornerShape(5.dp))
@@ -446,8 +452,9 @@ private fun AppearanceGroup() {
                     Text(
                         text = labelText,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isSelected) previewPalette.action else previewPalette.ink,
+                        color = if (isSelected) previewPalette.sectionLabel else previewPalette.ink,
                         maxLines = 1,
+                        softWrap = false,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
                     )
                 }

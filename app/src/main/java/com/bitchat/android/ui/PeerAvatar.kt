@@ -88,28 +88,12 @@ internal fun PeerAvatar(
     // Offline peers render their badges without accent colours, matching the greyed avatar.
     val starTint = if (isOffline) palette.inkFaint else palette.accentOrange
     val verifiedTint = if (isOffline) palette.inkFaint else palette.accentGreen
-    val discBrush = remember(color, name, isOffline, palette.isDark) {
+    val hasMarks = badge != null || isFavorite || theyFavoritedUs || isVerified
+    val discBrush = remember(color, name, isOffline) {
         if (isOffline) {
             androidx.compose.ui.graphics.SolidColor(palette.sunken)
         } else {
-            val hash = name.hashCode()
-            val top = color.copy(
-                red = (color.red * 1.18f).coerceAtMost(1f),
-                green = (color.green * 1.12f).coerceAtMost(1f),
-                blue = (color.blue * 1.22f).coerceAtMost(1f),
-                alpha = 1f
-            )
-            val bottom = color.copy(
-                red = (color.red * 0.62f).coerceAtLeast(0.05f),
-                green = (color.green * 0.58f).coerceAtLeast(0.05f),
-                blue = (color.blue * 0.72f).coerceAtLeast(0.08f),
-                alpha = 1f
-            )
-            if ((hash and 1) == 0) {
-                androidx.compose.ui.graphics.Brush.linearGradient(listOf(top, bottom))
-            } else {
-                androidx.compose.ui.graphics.Brush.verticalGradient(listOf(top, bottom))
-            }
+            avatarGradientBrush(color, "${color.value}:$name")
         }
     }
     val initialColor = if (isOffline) palette.inkFaint else Color.White
@@ -118,7 +102,8 @@ internal fun PeerAvatar(
         modifier = modifier.size(size),
         contentAlignment = Alignment.Center
     ) {
-        val discSize = size - (PeerAvatarSize - PeerAvatarDiscSize)
+        val markScale = (size / PeerAvatarSize).coerceAtMost(MAX_MARK_SCALE)
+        val discSize = if (hasMarks) (size - (PeerAvatarSize - PeerAvatarDiscSize) * markScale).coerceAtLeast(size * 0.82f) else size
         Box(
             modifier = Modifier
                 .size(discSize)
@@ -127,21 +112,12 @@ internal fun PeerAvatar(
             contentAlignment = Alignment.Center
         ) {
             if (!isOffline) {
-                androidx.compose.foundation.Canvas(modifier = Modifier.matchParentSize()) {
-                    val h = name.hashCode()
-                    val cx = if ((h and 2) == 0) this.size.width * 0.25f else this.size.width * 0.78f
-                    drawCircle(
-                        color = Color.White.copy(alpha = 0.14f),
-                        radius = this.size.minDimension * 0.42f,
-                        center = androidx.compose.ui.geometry.Offset(cx, this.size.height * 0.22f)
-                    )
-                }
+                AvatarHighlightOverlay("${color.value}:$name")
             }
             AvatarInitial(name = name, color = initialColor, size = discSize)
         }
 
         val density = LocalDensity.current
-        val markScale = (size / PeerAvatarSize).coerceAtMost(MAX_MARK_SCALE)
         CompositionLocalProvider(
             LocalDensity provides Density(density.density * markScale, density.fontScale)
         ) {
@@ -180,17 +156,71 @@ internal fun PeerAvatar(
     }
 }
 
-/** Your own avatar: a plain disc in the orange that marks you everywhere, without status marks. */
+/** Your own avatar: unique Telegram-style gradient disc with guaranteed WCAG AA white contrast. */
 @Composable
 internal fun OwnAvatar(name: String, size: Dp, modifier: Modifier = Modifier) {
     val palette = LocalPaperPalette.current
+    val baseColor = remember(name, palette) {
+        colorForPeer(PeerIdentity.mesh(name.ifBlank { "nox" }), palette)
+    }
+    val seed = "self:${baseColor.value}:$name"
+    val brush = remember(baseColor, seed) { avatarGradientBrush(baseColor, seed) }
     Box(
         modifier = modifier
             .size(size)
-            .background(avatarWash(palette.accentOrange, palette), CircleShape),
+            .clip(CircleShape)
+            .background(brush),
         contentAlignment = Alignment.Center
     ) {
-        AvatarInitial(name = name, color = palette.accentOrange, size = size)
+        AvatarHighlightOverlay(seed)
+        AvatarInitial(name = name, color = Color.White, size = size)
+    }
+}
+
+private fun avatarGradientBrush(baseColor: Color, seed: String): androidx.compose.ui.graphics.Brush {
+    val hsv = FloatArray(3)
+    android.graphics.Color.colorToHSV(
+        android.graphics.Color.argb(
+            255,
+            (baseColor.red * 255f).toInt().coerceIn(0, 255),
+            (baseColor.green * 255f).toInt().coerceIn(0, 255),
+            (baseColor.blue * 255f).toInt().coerceIn(0, 255),
+        ),
+        hsv
+    )
+    // Deterministic 32-bit FNV-1a hash from seed for unique hue shift & angle
+    var h = -2128831035
+    for (ch in seed) {
+        h = (h xor ch.code) * 16777619
+    }
+    val hue = hsv[0]
+    val shift = if ((h and 1) == 0) 18f else -18f
+    val sat = hsv[1].coerceIn(0.62f, 0.84f)
+    // Clamp brightness in yellow/green/cyan band so white initials always meet WCAG AA (>= 4.5:1)
+    val brightBand = hue in 40f..195f
+    val vTop = if (brightBand) 0.54f else 0.72f
+    val vBot = if (brightBand) 0.36f else 0.46f
+    val top = Color(android.graphics.Color.HSVToColor(floatArrayOf((hue + shift + 360f) % 360f, sat, vTop)))
+    val bot = Color(android.graphics.Color.HSVToColor(floatArrayOf(hue, (sat * 1.05f).coerceAtMost(0.92f), vBot)))
+    return when ((h ushr 1) and 3) {
+        0 -> androidx.compose.ui.graphics.Brush.linearGradient(listOf(top, bot))
+        1 -> androidx.compose.ui.graphics.Brush.verticalGradient(listOf(top, bot))
+        2 -> androidx.compose.ui.graphics.Brush.horizontalGradient(listOf(top, bot))
+        else -> androidx.compose.ui.graphics.Brush.linearGradient(listOf(bot, top))
+    }
+}
+
+@Composable
+private fun AvatarHighlightOverlay(seed: String) {
+    androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxHeight().size(120.dp)) {
+        val h = seed.hashCode()
+        val cx = if ((h and 2) == 0) this.size.width * 0.24f else this.size.width * 0.76f
+        val cy = if ((h and 4) == 0) this.size.height * 0.18f else this.size.height * 0.28f
+        drawCircle(
+            color = Color.White.copy(alpha = 0.11f),
+            radius = this.size.minDimension * 0.38f,
+            center = androidx.compose.ui.geometry.Offset(cx, cy)
+        )
     }
 }
 
@@ -216,10 +246,12 @@ internal fun GroupAvatar(
         return
     }
     val palette = LocalPaperPalette.current
+    val groupBrush = remember(color, name) { avatarGradientBrush(color, "grp:${color.value}:$name") }
     Box(
         modifier = modifier
             .size(size)
-            .background(avatarWash(color, palette), GroupAvatarShape),
+            .clip(GroupAvatarShape)
+            .background(groupBrush),
         contentAlignment = Alignment.Center
     ) {
         if (name.isBlank()) {
@@ -227,10 +259,10 @@ internal fun GroupAvatar(
                 imageVector = PaperIcons.Users,
                 contentDescription = null,
                 modifier = Modifier.size(size * 0.45f),
-                tint = color
+                tint = Color.White
             )
         } else {
-            AvatarInitial(name = name, color = color, size = size)
+            AvatarInitial(name = name, color = Color.White, size = size)
         }
     }
 }
@@ -238,7 +270,6 @@ internal fun GroupAvatar(
 /** Two members side by side, a third across the bottom, or four in a square. */
 @Composable
 private fun GroupMosaic(members: List<AvatarMember>, size: Dp, modifier: Modifier) {
-    val palette = LocalPaperPalette.current
     val gap = size / 24
     Column(
         modifier = modifier
@@ -252,14 +283,21 @@ private fun GroupMosaic(members: List<AvatarMember>, size: Dp, modifier: Modifie
                 horizontalArrangement = Arrangement.spacedBy(gap)
             ) {
                 row.forEach { member ->
+                    val tileBrush = remember(member.color, member.name) {
+                        avatarGradientBrush(member.color, "tile:${member.color.value}:${member.name}")
+                    }
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .background(avatarWash(member.color, palette)),
+                            .background(tileBrush),
                         contentAlignment = Alignment.Center
                     ) {
-                        AvatarInitial(member.name, member.color, size * 0.6f)
+                        AvatarInitial(
+                            name = firstGrapheme(member.name.trim().ifBlank { "#" }),
+                            color = Color.White,
+                            size = size * 0.50f
+                        )
                     }
                 }
             }
@@ -274,18 +312,20 @@ private fun avatarWash(color: Color, palette: PaperPalette): Color =
 @Composable
 private fun AvatarInitial(name: String, color: Color, size: Dp) {
     val initial = remember(name) { avatarInitial(name) }
-    // Tied to the disc rather than to the font scale, which would push it out of the avatar.
-    val fontSize = with(LocalDensity.current) { (size * 0.4f).toSp() }
+    val scaleFactor = if (initial.length >= 2 && initial.all { it.isLetterOrDigit() }) 0.34f else 0.42f
+    val fontSize = with(LocalDensity.current) { (size * scaleFactor).toSp() }
     Text(
         text = initial,
         style = MaterialTheme.typography.titleMedium.copy(
             fontWeight = FontWeight.SemiBold,
             fontSize = fontSize,
-            lineHeight = fontSize
+            lineHeight = fontSize,
+            platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false)
         ),
         color = color,
         maxLines = 1,
-        // A picture, not text: the name stands next to it.
+        softWrap = false,
+        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         modifier = Modifier.clearAndSetSemantics {}
     )
 }

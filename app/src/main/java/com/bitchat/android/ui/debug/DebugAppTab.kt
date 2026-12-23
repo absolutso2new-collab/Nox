@@ -53,7 +53,7 @@ private fun InstallInfoSection(info: DistributionInfo?) {
         actionLabel = if (fingerprint == null) null else "Copy",
         onAction = {
             context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(
-                ClipData.newPlainText("BitChat signing certificate SHA-256", fingerprint)
+                ClipData.newPlainText("Nox signing certificate SHA-256", fingerprint)
             )
             Toast.makeText(context, "Certificate fingerprint copied", Toast.LENGTH_SHORT).show()
         }

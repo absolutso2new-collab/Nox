@@ -526,6 +526,8 @@ object WifiAwareController {
      * (Wi-Fi toggling, hotspot/SoftAP, location changes); without this we would only recover on
      * an unrelated trigger.
      */
+    private var awareStateReceiver: android.content.BroadcastReceiver? = null
+
     private fun registerAwareStateReceiver(ctx: Context) {
         if (awareReceiverRegistered) return
         if (!refreshSupportStatus(ctx).supported) return
@@ -533,19 +535,24 @@ object WifiAwareController {
             val filter = android.content.IntentFilter(
                 android.net.wifi.aware.WifiAwareManager.ACTION_WIFI_AWARE_STATE_CHANGED
             )
-            ctx.registerReceiver(object : android.content.BroadcastReceiver() {
+            val receiver = object : android.content.BroadcastReceiver() {
                 override fun onReceive(c: Context?, intent: android.content.Intent?) {
                     val status = refreshSupportStatus(ctx)
                     Log.i(TAG, "Wi-Fi Aware availability changed: supported=${status.supported} available=${status.available} enabled=${_enabled.value} running=${_running.value}")
                     if (status.available) {
                         if (_enabled.value && !panicSuspended.get()) restartIfStillEnabled(500)
                     } else if (_running.value) {
-                        // Aware went away; tear down cleanly so we can re-attach when it returns.
-                        // Note: this does not change the enabled preference.
                         stop()
                     }
                 }
-            }, filter)
+            }
+            androidx.core.content.ContextCompat.registerReceiver(
+                ctx.applicationContext,
+                receiver,
+                filter,
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            awareStateReceiver = receiver
             awareReceiverRegistered = true
         } catch (e: Exception) {
             Log.w(TAG, "Failed to register Wi-Fi Aware state receiver: ${e.message}")

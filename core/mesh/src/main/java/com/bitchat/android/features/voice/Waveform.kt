@@ -20,6 +20,8 @@ object VoiceWaveformCache {
     private val cache = android.util.LruCache<String, FloatArray>(256)
     fun put(path: String, samples: FloatArray) { cache.put(path, samples) }
     fun get(path: String): FloatArray? = cache.get(path)
+    fun remove(path: String) { cache.remove(path) }
+    fun clear() { cache.evictAll() }
 }
 
 fun normalizeAmplitudeSample(amp: Int): Float {
@@ -78,24 +80,30 @@ object AudioWaveformExtractor {
             val counts = IntArray(desiredBins) { 0 }
 
             val outInfo = MediaCodec.BufferInfo()
+            var sawInputEOS = false
             var sawEOS = false
-            while (!sawEOS) {
-                val inIndex = activeCodec.dequeueInputBuffer(10_000)
-                if (inIndex >= 0) {
-                    val buffer = activeCodec.getInputBuffer(inIndex)
-                    if (buffer != null) {
-                        val sampleSize = extractor.readSampleData(buffer, 0)
-                        if (sampleSize < 0) {
-                            activeCodec.queueInputBuffer(inIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                        } else {
-                            val presentationTimeUs = extractor.sampleTime
-                            activeCodec.queueInputBuffer(inIndex, 0, sampleSize, presentationTimeUs, 0)
-                            extractor.advance()
+            var idlePolls = 0
+            while (!sawEOS && idlePolls < 200) {
+                if (!sawInputEOS) {
+                    val inIndex = activeCodec.dequeueInputBuffer(10_000)
+                    if (inIndex >= 0) {
+                        val buffer = activeCodec.getInputBuffer(inIndex)
+                        if (buffer != null) {
+                            val sampleSize = extractor.readSampleData(buffer, 0)
+                            if (sampleSize < 0) {
+                                activeCodec.queueInputBuffer(inIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                                sawInputEOS = true
+                            } else {
+                                val presentationTimeUs = extractor.sampleTime
+                                activeCodec.queueInputBuffer(inIndex, 0, sampleSize, presentationTimeUs, 0)
+                                extractor.advance()
+                            }
                         }
                     }
                 }
 
                 var outIndex = activeCodec.dequeueOutputBuffer(outInfo, 10_000)
+                if (outIndex < 0 && sawInputEOS) idlePolls++ else idlePolls = 0
                 while (outIndex >= 0) {
                     val outBuf = activeCodec.getOutputBuffer(outIndex)
                     if (outBuf != null && outInfo.size > 0) {

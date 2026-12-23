@@ -421,12 +421,12 @@ class MessageManager(private val state: ChatState) {
         state.setMessages(com.bitchat.android.services.AppStateStore.publicMessages.value)
     }
 
-    // Remove a message from all locations (main timeline, private chats, channels)
+    // Remove a message from all locations (main timeline, private chats, channels) matching id or wireMessageID
     fun removeMessageById(messageID: String) {
         // Main timeline
         run {
             val list = state.getMessagesValue().toMutableList()
-            val idx = list.indexOfFirst { it.id == messageID }
+            val idx = list.indexOfFirst { it.id == messageID || it.wireMessageID == messageID }
             if (idx >= 0) {
                 list.removeAt(idx)
                 state.setMessages(list)
@@ -438,7 +438,7 @@ class MessageManager(private val state: ChatState) {
             var changed = false
             chats.keys.toList().forEach { key ->
                 val msgs = chats[key]?.toMutableList() ?: mutableListOf()
-                val idx = msgs.indexOfFirst { it.id == messageID }
+                val idx = msgs.indexOfFirst { it.id == messageID || it.wireMessageID == messageID }
                 if (idx >= 0) {
                     msgs.removeAt(idx)
                     chats[key] = msgs
@@ -466,6 +466,44 @@ class MessageManager(private val state: ChatState) {
             if (changed) state.setChannelMessages(chans)
         }
         com.bitchat.android.services.AppStateStore.removePublicOrChannelMessage(messageID)
+    }
+
+    /**
+     * Author-checked remote deletion: removes a message ONLY if its senderPeerID matches
+     * the cryptographically authenticated remote peer. Returns media path if a local file should be wiped.
+     */
+    fun removeMessageByIdIfOwnedBy(messageID: String, authenticatedPeerId: String): String? {
+        if (authenticatedPeerId.isBlank()) return null
+        fun matchesOwner(msg: BitchatMessage): Boolean {
+            val owner = msg.senderPeerID ?: return false
+            return owner.equals(authenticatedPeerId, ignoreCase = true) ||
+                (owner.length >= 8 && authenticatedPeerId.length >= 8 && owner.take(8).equals(authenticatedPeerId.take(8), ignoreCase = true))
+        }
+        var found: BitchatMessage? = state.getMessagesValue().firstOrNull {
+            (it.id == messageID || it.wireMessageID == messageID) && matchesOwner(it)
+        }
+        if (found == null) {
+            state.getPrivateChatsValue().values.forEach { list ->
+                if (found == null) {
+                    found = list.firstOrNull {
+                        (it.id == messageID || it.wireMessageID == messageID) && matchesOwner(it)
+                    }
+                }
+            }
+        }
+        if (found == null) {
+            state.getChannelMessagesValue().values.forEach { list ->
+                if (found == null) {
+                    found = list.firstOrNull {
+                        (it.id == messageID || it.wireMessageID == messageID) && matchesOwner(it)
+                    }
+                }
+            }
+        }
+        val target = found ?: return null
+        removeMessageById(target.id)
+        target.wireMessageID?.let { if (it != target.id) removeMessageById(it) }
+        return if (target.type != com.bitchat.android.model.BitchatMessageType.Message) target.content.trim().takeIf { it.isNotBlank() } else null
     }
     
     // MARK: - Utility Functions

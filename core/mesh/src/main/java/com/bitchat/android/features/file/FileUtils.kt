@@ -63,7 +63,7 @@ object FileUtils {
      * Copy file to app's outgoing directory for sending
      */
     fun copyFileForSending(context: Context, uri: Uri, originalName: String? = null): String? {
-        Log.d(TAG, "🔄 Starting file copy from URI: $uri")
+        var target: File? = null
         return try {
             val inputStream = context.contentResolver.openInputStream(uri)
             if (inputStream == null) {
@@ -97,33 +97,30 @@ object FileUtils {
                 if (!exists()) mkdirs()
             }
 
-            var target = File(outgoingDir, fileName)
-            if (target.exists()) {
+            var dest = File(outgoingDir, fileName)
+            if (dest.exists()) {
                 var idx = 1
                 val pureBase = baseName
                 val dotExt = if (extension.isNotBlank()) ".${extension}" else ""
-                while (target.exists() && idx < 1000) {
+                while (dest.exists() && idx < 1000) {
                     fileName = "$pureBase ($idx)$dotExt"
-                    target = File(outgoingDir, fileName)
+                    dest = File(outgoingDir, fileName)
                     idx++
                 }
             }
+            target = dest
 
             inputStream.use { input ->
-                FileOutputStream(target).use { output ->
+                FileOutputStream(dest).use { output ->
                     input.copyTo(output)
                 }
             }
 
-            Log.d(TAG, "✅ Successfully copied file for sending: ${target.absolutePath}")
-            Log.d(TAG, "📊 Final file size: ${target.length()} bytes")
-            target.absolutePath
+            dest.absolutePath
 
         } catch (e: Exception) {
-            Log.e(TAG, "❌ CRITICAL: Failed to copy file for sending", e)
-            Log.e(TAG, "❌ Source URI: $uri")
-            Log.e(TAG, "❌ Original name: $originalName")
-            Log.e(TAG, "❌ Error type: ${e.javaClass.simpleName}")
+            runCatching { target?.delete() }
+            Log.e(TAG, "Failed to copy file for sending: ${e.javaClass.simpleName}")
             null
         }
     }

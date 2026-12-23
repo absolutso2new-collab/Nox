@@ -11,35 +11,38 @@ val BitChatIcon: ImageVector
         _BitChatIcon?.let { return it }
 
         return ImageVector.Builder(
-            name = "BitChatIcon",
+            name = "NoxIcon",
             defaultWidth = 24.dp,
             defaultHeight = 24.dp,
-            viewportWidth = 8f,
-            viewportHeight = 8f,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
         ).apply {
             path(fill = SolidColor(Color.Black)) {
-                moveTo(2f, 0f)
-                lineTo(6f, 0f)
-                lineTo(6f, 1f)
-                lineTo(7f, 1f)
-                lineTo(7f, 2f)
-                lineTo(8f, 2f)
-                lineTo(8f, 5f)
-                lineTo(7f, 5f)
-                lineTo(7f, 6f)
-                lineTo(6f, 6f)
-                lineTo(6f, 8f)
-                lineTo(5f, 8f)
-                lineTo(5f, 7f)
-                lineTo(3f, 7f)
-                lineTo(3f, 6f)
-                lineTo(1f, 6f)
-                lineTo(1f, 5f)
-                lineTo(0f, 5f)
-                lineTo(0f, 2f)
-                lineTo(1f, 2f)
-                lineTo(1f, 1f)
-                lineTo(2f, 1f)
+                moveTo(9.25f, 3.81f)
+                arcTo(9f, 9f, 0f, isMoreThanHalf = true, isPositiveArc = false, 18.56f, 17.78f)
+                arcTo(8.4f, 8.4f, 0f, isMoreThanHalf = false, isPositiveArc = true, 9.25f, 3.81f)
+                close()
+            }
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.7f,
+                strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Round
+            ) {
+                moveTo(12.04f, 7.49f)
+                arcTo(6.2f, 6.2f, 0f, isMoreThanHalf = false, isPositiveArc = true, 20.96f, 7.49f)
+            }
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 1.7f,
+                strokeLineCap = androidx.compose.ui.graphics.StrokeCap.Round
+            ) {
+                moveTo(13.97f, 9.53f)
+                arcTo(3.4f, 3.4f, 0f, isMoreThanHalf = false, isPositiveArc = true, 19.03f, 9.53f)
+            }
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(16.5f, 10.35f)
+                arcTo(1.45f, 1.45f, 0f, isMoreThanHalf = true, isPositiveArc = false, 16.5f, 13.25f)
+                arcTo(1.45f, 1.45f, 0f, isMoreThanHalf = true, isPositiveArc = false, 16.5f, 10.35f)
                 close()
             }
         }.build().also { _BitChatIcon = it }

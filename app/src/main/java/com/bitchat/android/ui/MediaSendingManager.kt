@@ -841,14 +841,24 @@ class MediaSendingManager(
             messageTransferMap[message.id] = transferId
         }
         
-        // Seed progress so animations start immediately
-        messageManager.updateMessageDeliveryStatus(
-            message.id,
-            com.bitchat.android.model.DeliveryStatus.PartiallyDelivered(0, 100)
-        )
-        
-        withContext(mediaWorkDispatcher) {
-            meshService.sendFileBroadcast(filePacket)
+        // Seed progress only if peers are reachable; otherwise mark Sent immediately so the file never hangs at 0%
+        val hasNearbyPeers = runCatching { meshService.getActivePeerCount() > 0 }.getOrDefault(false)
+        if (hasNearbyPeers) {
+            messageManager.updateMessageDeliveryStatus(
+                message.id,
+                com.bitchat.android.model.DeliveryStatus.PartiallyDelivered(0, 100)
+            )
+            withContext(mediaWorkDispatcher) {
+                meshService.sendFileBroadcast(filePacket)
+            }
+        } else {
+            withContext(mediaWorkDispatcher) {
+                meshService.sendFileBroadcast(filePacket)
+            }
+            messageManager.updateMessageDeliveryStatus(
+                message.id,
+                com.bitchat.android.model.DeliveryStatus.Sent
+            )
         }
     }
 
@@ -862,7 +872,8 @@ class MediaSendingManager(
         } else {
             internetMedia.cancel(messageId)
         }
-        if (!cancelled) return
+        // Always allow clearing a stuck transfer card even if the underlying job already finished or never started
+        if (!cancelled && transferId == null) return
 
         // Try to remove cached local file for this message (if any)
         runCatching { findMessagePathById(messageId)?.let { java.io.File(it).delete() } }
