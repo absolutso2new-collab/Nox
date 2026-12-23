@@ -20,9 +20,10 @@ object ImageUtils {
             val resolver = context.contentResolver
             val exifRotation = resolver.openInputStream(uri)?.use { getRotationDegreesFromExif(it) } ?: 0
 
-            // Pass 1: read bounds only (zero pixel allocation, prevents OOM on 50MP cameras)
+            // Pass 1: read bounds only (decodeStream ALWAYS returns null with inJustDecodeBounds=true)
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) } ?: return null
+            val boundsStream = resolver.openInputStream(uri) ?: return null
+            boundsStream.use { BitmapFactory.decodeStream(it, null, bounds) }
             val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
 
             // Pass 2: decode sampled bitmap

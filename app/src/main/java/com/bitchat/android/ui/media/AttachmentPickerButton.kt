@@ -29,7 +29,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 private val AttachmentIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-private const val BLE_SAFE_FILE_CAP_BYTES = 1_150_000L // ~1.1 MB BLE fragment limit
+private const val BLE_SAFE_FILE_CAP_BYTES = com.bitchat.android.util.AppConstants.Media.MAX_FILE_SIZE_BYTES // ~9.87 MB without LAN
 
 /**
  * Left-side paperclip attachment button:
@@ -123,7 +123,7 @@ fun AttachmentPickerButton(
                     withContext(Dispatchers.Main) {
                         Toast.makeText(
                             appContext,
-                            "Файл ($sizeText) превышает лимит BLE (~1.1 МБ). Для файлов до 100 ГБ откройте ЛС с пиром в одной Wi-Fi сети.",
+                            "Файл ($sizeText) больше 10 МБ (лимит без Wi-Fi LAN). Для файлов до 100 ГБ откройте чат с пиром в одной Wi-Fi сети.",
                             Toast.LENGTH_LONG
                         ).show()
                     }

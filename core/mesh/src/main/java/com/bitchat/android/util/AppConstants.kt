@@ -50,9 +50,9 @@ object AppConstants {
          * PacketPayloadLimits.maxFrameBytes(forType: .fileTransfer)
          * (FileTransferLimits.maxFramedFileBytes 1,179,760 + 2,396 max frame overhead).
          */
-        const val MAX_FRAGMENT_TOTAL_BYTES: Int = 1_182_156
+        const val MAX_FRAGMENT_TOTAL_BYTES: Int = 10_485_760
         const val MAX_ACTIVE_FRAGMENT_SETS: Int = 64
-        const val MAX_GLOBAL_FRAGMENT_TOTAL_BYTES: Long = 4L * 1_048_576L
+        const val MAX_GLOBAL_FRAGMENT_TOTAL_BYTES: Long = 16L * 1_048_576L
         /**
          * Per-entry map overhead charged against MAX_GLOBAL_FRAGMENT_TOTAL_BYTES so a
          * burst of tiny fragments cannot fill hundreds of thousands of map entries.
