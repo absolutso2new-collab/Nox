@@ -33,16 +33,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -174,6 +177,7 @@ fun LocationChannelsSheet(
     val showNearbyLoading = nearbyChannels.isEmpty() &&
         permissionState == LocationChannelManager.PermissionState.AUTHORIZED &&
         locationServicesEnabled
+    var showGeohashHelp by remember { mutableStateOf(false) }
 
     if (isPresented) {
         BitchatScreenContainer(
@@ -289,9 +293,25 @@ fun LocationChannelsSheet(
 
                     item(key = "channels_card") {
                         Column(modifier = SectionModifier) {
-                            PaperSectionHeader(
-                                text = stringResource(R.string.location_channels_heading)
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    PaperSectionHeader(
+                                        text = stringResource(R.string.location_channels_heading)
+                                    )
+                                }
+                                com.bitchat.android.core.ui.component.paper.PaperIconButton(
+                                    icon = PaperIcons.Info,
+                                    contentDescription = "Что такое геоканалы и коды",
+                                    onClick = { showGeohashHelp = true },
+                                    size = 30.dp,
+                                    iconSize = 16.dp,
+                                    elevated = false,
+                                    container = palette.sunken
+                                )
+                            }
                             if (!appLocationEnabled) {
                                 Text(
                                     text = stringResource(R.string.location_channels_desc),
@@ -441,9 +461,22 @@ fun LocationChannelsSheet(
                         BitchatSheetTitle(
                             text = stringResource(R.string.location_channels_title)
                         )
+                    },
+                    actions = {
+                        com.bitchat.android.core.ui.component.paper.PaperIconButton(
+                            icon = PaperIcons.Info,
+                            contentDescription = "Справка по геоканалам",
+                            onClick = { showGeohashHelp = true },
+                            size = 36.dp,
+                            iconSize = 18.dp,
+                            modifier = Modifier.padding(end = 6.dp)
+                        )
                     }
                 )
             }
+        }
+        if (showGeohashHelp) {
+            GeohashHelpDialog(onDismiss = { showGeohashHelp = false })
         }
     }
 
@@ -745,5 +778,52 @@ internal fun channelForManualGeohash(value: String): GeohashChannel? {
     return GeohashChannel(
         level = geohashLevelForLength(normalized.length),
         geohash = normalized
+    )
+}
+
+@Composable
+internal fun GeohashHelpDialog(onDismiss: () -> Unit) {
+    val palette = LocalPaperPalette.current
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.card,
+        titleContentColor = palette.ink,
+        textContentColor = palette.inkMuted,
+        title = {
+            Text(
+                text = "Что значат геоканалы и коды (#v1f)?",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.ink
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Код вроде #v1f или #ucfv — это геохеш (короткий код участка карты на Земле). Чем длиннее код, тем меньше и точнее область:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.inkMuted
+                )
+                Text(
+                    text = "• Квартал (7 символов) — ~150 м (соседние дома)\n" +
+                        "• Район (6 символов) — ~1.2 км (твой микрорайон)\n" +
+                        "• Город (5 символов) — ~5 км (часть города)\n" +
+                        "• Область (4 символа) — ~39 км (город и пригороды)\n" +
+                        "• Регион (2–3 символа) — ~156–1250 км (республика или округ)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.ink
+                )
+                Text(
+                    text = "Телепорт переносит тебя в публичный чат выбранного города на глобусе. А чтобы написать другу лично в другой город — обменяйтесь кодами Nox (npub1…) в Профиле или через кнопку «+» в списке чатов.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.inkMuted
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Понятно", color = palette.action)
+            }
+        }
     )
 }

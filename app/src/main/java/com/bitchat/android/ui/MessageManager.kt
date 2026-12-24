@@ -476,8 +476,7 @@ class MessageManager(private val state: ChatState) {
         if (authenticatedPeerId.isBlank()) return null
         fun matchesOwner(msg: BitchatMessage): Boolean {
             val owner = msg.senderPeerID ?: return false
-            return owner.equals(authenticatedPeerId, ignoreCase = true) ||
-                (owner.length >= 8 && authenticatedPeerId.length >= 8 && owner.take(8).equals(authenticatedPeerId.take(8), ignoreCase = true))
+            return owner.equals(authenticatedPeerId, ignoreCase = true)
         }
         var found: BitchatMessage? = state.getMessagesValue().firstOrNull {
             (it.id == messageID || it.wireMessageID == messageID) && matchesOwner(it)

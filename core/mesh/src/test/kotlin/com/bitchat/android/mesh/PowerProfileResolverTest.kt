@@ -63,8 +63,8 @@ class PowerProfileResolverTest {
         val profile = resolve(battery = 80, background = false)
 
         assertEquals(PowerManager.PowerMode.BALANCED, profile.mode)
-        assertEquals(8_000L, profile.ble.scanOnMs)
-        assertEquals(2_000L, profile.ble.scanOffMs)
+        assertEquals(4_000L, profile.ble.scanOnMs)
+        assertEquals(6_000L, profile.ble.scanOffMs)
         assertEquals(5_000L, profile.wifiAware.tcpKeepAliveMs)
         assertEquals(30_000L, profile.meshAnnouncementIntervalMs)
     }
@@ -75,7 +75,9 @@ class PowerProfileResolverTest {
         val background = PowerProfileResolver.resolve(80, true, true, false)
 
         assertEquals(PowerManager.PowerMode.PERFORMANCE, foreground.mode)
-        assertTrue(foreground.ble.continuousScan)
+        assertEquals(6_000L, foreground.ble.scanOnMs)
+        assertEquals(4_000L, foreground.ble.scanOffMs)
+        assertFalse(foreground.ble.continuousScan)
         assertEquals(PowerManager.PowerMode.POWER_SAVER, background.mode)
         assertFalse(background.ble.continuousScan)
         assertEquals(59_000L, background.ble.scanOffMs)

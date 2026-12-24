@@ -56,6 +56,12 @@ class BitchatApplication : Application() {
             }
         }
 
+        // Scrub any orphaned raw camera captures (containing EXIF/GPS) left behind by a crash/OOM
+        runCatching {
+            val camTmp = java.io.File(cacheDir, "camera_tmp")
+            if (camTmp.exists()) camTmp.deleteRecursively()
+        }
+
         // Start the single process-wide power policy before transport components are constructed.
         powerManager.get().start()
 

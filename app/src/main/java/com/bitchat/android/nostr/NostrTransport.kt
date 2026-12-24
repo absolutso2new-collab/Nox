@@ -225,7 +225,7 @@ class NostrTransport internal constructor(
                     preferredFormat = format
                 )
                 if (panicGeneration.get() != generation) return@launch
-                dispatchAccountEvents(giftWraps, recipientHex, lookupRelays = format == NostrProtocol.EnvelopeFormat.NIP44_V2)
+                dispatchAccountEvents(giftWraps, recipientHex, lookupRelays = true)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

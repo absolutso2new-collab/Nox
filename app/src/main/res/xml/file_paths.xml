@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-    <cache-path
-        name="cache"
-        path="." />
-    <files-path
-        name="files"
-        path="." />
-    <!-- For APK sharing - cache subdirectory -->
-    <cache-path
-        name="apk_share"
-        path="apk_share/" />
+    <!-- Explicitly scoped media/share subdirectories (never expose root filesDir/cacheDir) -->
+    <files-path name="files_incoming" path="files/incoming/" />
+    <files-path name="files_outgoing" path="files/outgoing/" />
+    <files-path name="images_incoming" path="images/incoming/" />
+    <files-path name="images_outgoing" path="images/outgoing/" />
+    <files-path name="voicenotes" path="voicenotes/" />
+    <files-path name="universal_apk" path="universal_apk/" />
+    <cache-path name="cache_files_incoming" path="files/incoming/" />
+    <cache-path name="cache_images_incoming" path="images/incoming/" />
+    <cache-path name="camera_tmp" path="camera_tmp/" />
+    <cache-path name="apk_share" path="apk_share/" />
 </paths>

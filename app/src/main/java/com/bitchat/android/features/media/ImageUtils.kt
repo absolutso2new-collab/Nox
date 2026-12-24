@@ -3,6 +3,8 @@ package com.bitchat.android.features.media
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
 import android.net.Uri
 import androidx.collection.LruCache
@@ -10,20 +12,24 @@ import androidx.exifinterface.media.ExifInterface
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.util.UUID
 
 object ImageUtils {
     fun downscaleAndSaveToAppFiles(context: Context, uri: Uri, maxDim: Int = 1600, quality: Int = 88): String? {
         var original: Bitmap? = null
         var oriented: Bitmap? = null
         var scaled: Bitmap? = null
+        var flattened: Bitmap? = null
         return try {
             val resolver = context.contentResolver
-            val exifRotation = resolver.openInputStream(uri)?.use { getRotationDegreesFromExif(it) } ?: 0
+            val exifOrientation = resolver.openInputStream(uri)?.use { getExifOrientation(it) }
+                ?: ExifInterface.ORIENTATION_NORMAL
 
             // Pass 1: read bounds only (decodeStream ALWAYS returns null with inJustDecodeBounds=true)
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             val boundsStream = resolver.openInputStream(uri) ?: return null
             boundsStream.use { BitmapFactory.decodeStream(it, null, bounds) }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
             val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
 
             // Pass 2: decode sampled bitmap
@@ -32,7 +38,7 @@ object ImageUtils {
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
             original = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) } ?: return null
-            oriented = if (exifRotation != 0) rotateBitmap(original, exifRotation) else original
+            oriented = applyExifOrientation(original, exifOrientation)
 
             val w = oriented.width
             val h = oriented.height
@@ -40,16 +46,24 @@ object ImageUtils {
             val newW = (w / scale).toInt().coerceAtLeast(1)
             val newH = (h / scale).toInt().coerceAtLeast(1)
             scaled = if (scale > 1f) Bitmap.createScaledBitmap(oriented, newW, newH, true) else oriented
-            val dir = File(context.filesDir, "images/outgoing").apply { mkdirs() }
-            val outFile = File(dir, "img_${System.currentTimeMillis()}.jpg")
-            FileOutputStream(outFile).use { fos ->
-                scaled.compress(Bitmap.CompressFormat.JPEG, quality, fos)
+            // Flatten alpha onto white before JPEG compression so transparent PNG/WebP doesn't turn black
+            val toSave = if (scaled.hasAlpha()) {
+                flattenAlphaOnWhite(scaled).also { flattened = it }
+            } else {
+                scaled
             }
-            rememberImageBounds(outFile.absolutePath, scaled.width, scaled.height)
+            val dir = File(context.filesDir, "images/outgoing").apply { mkdirs() }
+            val outFile = File(dir, "img_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.jpg")
+            FileOutputStream(outFile).use { fos ->
+                toSave.compress(Bitmap.CompressFormat.JPEG, quality, fos)
+            }
+            rememberImageBounds(outFile.absolutePath, toSave.width, toSave.height)
             outFile.absolutePath
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
+            if (t is VirtualMachineError && t !is OutOfMemoryError) throw t
             null
         } finally {
+            runCatching { if (flattened != null && flattened !== scaled) flattened.recycle() }
             runCatching { if (scaled != null && scaled !== oriented) scaled.recycle() }
             runCatching { if (oriented != null && oriented !== original) oriented.recycle() }
             runCatching { original?.recycle() }
@@ -60,17 +74,19 @@ object ImageUtils {
         var original: Bitmap? = null
         var oriented: Bitmap? = null
         var scaled: Bitmap? = null
+        var flattened: Bitmap? = null
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
             val sampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
             val decodeOpts = BitmapFactory.Options().apply {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
             original = BitmapFactory.decodeFile(path, decodeOpts) ?: return null
-            val exifRotation = getRotationDegreesFromExif(path)
-            oriented = if (exifRotation != 0) rotateBitmap(original, exifRotation) else original
+            val exifOrientation = getExifOrientation(path)
+            oriented = applyExifOrientation(original, exifOrientation)
 
             val w = oriented.width
             val h = oriented.height
@@ -78,26 +94,41 @@ object ImageUtils {
             val newW = (w / scale).toInt().coerceAtLeast(1)
             val newH = (h / scale).toInt().coerceAtLeast(1)
             scaled = if (scale > 1f) Bitmap.createScaledBitmap(oriented, newW, newH, true) else oriented
-            val dir = File(context.filesDir, "images/outgoing").apply { mkdirs() }
-            val outFile = File(dir, "img_${System.currentTimeMillis()}.jpg")
-            FileOutputStream(outFile).use { fos ->
-                scaled.compress(Bitmap.CompressFormat.JPEG, quality, fos)
+            val toSave = if (scaled.hasAlpha()) {
+                flattenAlphaOnWhite(scaled).also { flattened = it }
+            } else {
+                scaled
             }
-            rememberImageBounds(outFile.absolutePath, scaled.width, scaled.height)
+            val dir = File(context.filesDir, "images/outgoing").apply { mkdirs() }
+            val outFile = File(dir, "img_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.jpg")
+            FileOutputStream(outFile).use { fos ->
+                toSave.compress(Bitmap.CompressFormat.JPEG, quality, fos)
+            }
+            rememberImageBounds(outFile.absolutePath, toSave.width, toSave.height)
             outFile.absolutePath
-        } catch (e: Exception) {
+        } catch (t: Throwable) {
+            if (t is VirtualMachineError && t !is OutOfMemoryError) throw t
             null
         } finally {
+            runCatching { if (flattened != null && flattened !== scaled) flattened.recycle() }
             runCatching { if (scaled != null && scaled !== oriented) scaled.recycle() }
             runCatching { if (oriented != null && oriented !== original) oriented.recycle() }
             runCatching { original?.recycle() }
         }
     }
 
+    private fun flattenAlphaOnWhite(src: Bitmap): Bitmap {
+        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.RGB_565)
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.WHITE)
+        canvas.drawBitmap(src, 0f, 0f, null)
+        return out
+    }
+
     private fun calculateInSampleSize(rawW: Int, rawH: Int, maxDim: Int): Int {
         var sample = 1
         if (rawW <= 0 || rawH <= 0) return 1
-        while ((rawW / sample) > maxDim * 2 || (rawH / sample) > maxDim * 2) {
+        while ((rawW / sample) > maxDim * 2 || (rawH / sample) > maxDim * 2 || ((rawW.toLong() / sample) * (rawH.toLong() / sample) > 4_000_000L)) {
             sample *= 2
         }
         return sample
@@ -261,41 +292,49 @@ object ImageUtils {
     fun loadBitmapWithExifOrientation(path: String): Bitmap? {
         return try {
             val base = BitmapFactory.decodeFile(path) ?: return null
-            val rotation = getRotationDegreesFromExif(path)
-            if (rotation != 0) rotateBitmap(base, rotation) else base
-        } catch (_: Exception) {
+            val orientation = getExifOrientation(path)
+            applyExifOrientation(base, orientation)
+        } catch (t: Throwable) {
+            if (t is VirtualMachineError && t !is OutOfMemoryError) throw t
             null
         }
     }
 
-    private fun rotateBitmap(src: Bitmap, degrees: Int): Bitmap {
-        return try {
-            val m = Matrix()
-            m.postRotate(degrees.toFloat())
-            Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true).also {
-                try { src.recycle() } catch (_: Exception) {}
+    private fun applyExifOrientation(src: Bitmap, orientation: Int): Bitmap {
+        val m = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.setScale(-1f, 1f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> m.setRotate(180f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
+                m.setRotate(180f)
+                m.postScale(-1f, 1f)
             }
-        } catch (_: Exception) {
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                m.setRotate(90f)
+                m.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_90 -> m.setRotate(90f)
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                m.setRotate(270f)
+                m.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_270 -> m.setRotate(270f)
+            else -> return src
+        }
+        return try {
+            Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true).also {
+                if (it !== src) runCatching { src.recycle() }
+            }
+        } catch (_: Throwable) {
             src
         }
     }
 
-    private fun getRotationDegreesFromExif(path: String): Int = try {
-        val exif = ExifInterface(path)
-        orientationToDegrees(exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL))
-    } catch (_: Exception) { 0 }
+    private fun getExifOrientation(path: String): Int = try {
+        ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    } catch (_: Exception) { ExifInterface.ORIENTATION_NORMAL }
 
-    private fun getRotationDegreesFromExif(stream: InputStream): Int = try {
-        val exif = ExifInterface(stream)
-        orientationToDegrees(exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL))
-    } catch (_: Exception) { 0 }
-
-    private fun orientationToDegrees(orientation: Int): Int = when (orientation) {
-        ExifInterface.ORIENTATION_ROTATE_90 -> 90
-        ExifInterface.ORIENTATION_ROTATE_180 -> 180
-        ExifInterface.ORIENTATION_ROTATE_270 -> 270
-        ExifInterface.ORIENTATION_TRANSPOSE -> 90
-        ExifInterface.ORIENTATION_TRANSVERSE -> 270
-        else -> 0
-    }
+    private fun getExifOrientation(stream: InputStream): Int = try {
+        ExifInterface(stream).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+    } catch (_: Exception) { ExifInterface.ORIENTATION_NORMAL }
 }

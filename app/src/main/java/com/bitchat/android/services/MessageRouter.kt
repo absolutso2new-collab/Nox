@@ -743,7 +743,9 @@ class MessageRouter private constructor(
             return false
         }
         if (isStandardNip17PlaintextPeer(peerID, conversationID)) return false
-        return hasNostrRoute(conversationID)
+        if (hasNostrRoute(conversationID)) return true
+        return resolveAccountDmPubkey(conversationID, peerID) != null &&
+            AccountNostrConversations.usesBitchat(peerID, conversationID)
     }
 
     /** Sends through Nostr even if the mesh is available. Returns false if there is no such route. */
@@ -754,8 +756,14 @@ class MessageRouter private constructor(
         messageID: String
     ): Boolean {
         if (!canReachOverInternet(toPeerID)) return false
+        val conversationID = ContactDirectory.canonicalConversationId(toPeerID)
         val nostrTarget = ContactDirectory.resolve(toPeerID).noiseKeyHex ?: toPeerID
-        nostr.sendPrivateMessage(content, nostrTarget, recipientNickname, messageID)
+        if (hasNostrRoute(conversationID)) {
+            nostr.sendPrivateMessage(content, nostrTarget, recipientNickname, messageID)
+        } else {
+            val accountPubkey = resolveAccountDmPubkey(conversationID, toPeerID) ?: return false
+            nostr.sendAccountDirectMessage(content, accountPubkey, messageID)
+        }
         return true
     }
 

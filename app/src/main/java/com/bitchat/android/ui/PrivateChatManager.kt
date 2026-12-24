@@ -50,9 +50,6 @@ class PrivateChatManager(
 
     private val fingerprintManager = PeerFingerprintManager.getInstance()
 
-    // Track received private messages that need read receipts
-    private val unreadReceivedMessages = java.util.concurrent.ConcurrentHashMap<String, MutableList<BitchatMessage>>()
-
     // MARK: - Private Chat Lifecycle
 
     fun startPrivateChat(
@@ -462,9 +459,6 @@ class PrivateChatManager(
                     !MessageReactionCodec.isReaction(message) &&
                     state.getSelectedPrivateChatPeerValue() != conversationID
                 ) {
-                    val unreadList = unreadReceivedMessages.getOrPut(conversationID) { mutableListOf() }
-                    unreadList.add(message)
-                    Log.d(TAG, "Queued unread from $conversationID (count=${unreadList.size})")
                     val currentUnread = state.getUnreadPrivateMessagesValue().toMutableSet()
                     currentUnread.add(conversationID)
                     state.setUnreadPrivateMessages(currentUnread)
@@ -535,8 +529,6 @@ class PrivateChatManager(
             !MessageReactionCodec.isReaction(message) &&
             state.getSelectedPrivateChatPeerValue() != conversationID
         ) {
-            val unreadList = unreadReceivedMessages.getOrPut(conversationID) { mutableListOf() }
-            unreadList.add(message)
             val currentUnread = state.getUnreadPrivateMessagesValue().toMutableSet()
             currentUnread.add(conversationID)
             state.setUnreadPrivateMessages(currentUnread)
@@ -555,7 +547,6 @@ class PrivateChatManager(
     ) {
         val canonicalConversationID = ContactDirectory.canonicalConversationId(conversationID)
         if (GroupIds.isGroup(canonicalConversationID)) {
-            unreadReceivedMessages.remove(canonicalConversationID)
             messageManager.clearPrivateUnreadMessages(canonicalConversationID)
             return
         }
@@ -601,9 +592,7 @@ class PrivateChatManager(
             }
         }
 
-        // Clear any locally tracked unread queue for this peer
-        unreadReceivedMessages.remove(canonicalConversationID)
-        // Also clear UI unread marker for this peer now that chat is focused/read
+        // Clear UI unread marker for this peer now that chat is focused/read
         try { messageManager.clearPrivateUnreadMessages(canonicalConversationID) } catch (_: Exception) { }
         Log.d(
             TAG,
@@ -616,10 +605,7 @@ class PrivateChatManager(
         if (state.getSelectedPrivateChatPeerValue() == peerID) {
             endPrivateChat()
         }
-
-        // Clean up unread messages for disconnected peer
-        unreadReceivedMessages.remove(peerID)
-        Log.d(TAG, "Cleaned up unread messages for disconnected peer $peerID")
+        Log.d(TAG, "Cleaned up disconnected peer $peerID")
     }
 
     // MARK: - Noise Session Management
@@ -710,9 +696,6 @@ class PrivateChatManager(
     fun clearAllPrivateChats() {
         state.setSelectedPrivateChatPeer(null)
         state.setUnreadPrivateMessages(emptySet())
-
-        // Clear unread messages tracking
-        unreadReceivedMessages.clear()
 
         // Clear fingerprints via centralized manager (only if needed for emergency clear)
         // Note: This will be handled by the parent PeerManager.clearAllPeers()

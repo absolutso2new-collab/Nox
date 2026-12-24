@@ -86,7 +86,8 @@ class VoiceRecordButtonGestureTest {
                     onStart = { events += "start" },
                     onAmplitude = { _, _ -> },
                     onFinish = { events += "finish" },
-                    onCancel = { events += "cancel" }
+                    onCancel = { events += "cancel" },
+                    ioDispatcher = kotlinx.coroutines.Dispatchers.Main.immediate
                 )
             }
         }

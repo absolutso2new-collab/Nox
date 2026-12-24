@@ -108,7 +108,11 @@ class MeshForegroundService : Service() {
 
         fun stop(context: Context) {
             val intent = Intent(context, MeshForegroundService::class.java).apply { action = ACTION_STOP }
-            context.startService(intent)
+            try {
+                context.startService(intent)
+            } catch (_: IllegalStateException) {
+                runCatching { context.stopService(Intent(context, MeshForegroundService::class.java)) }
+            }
         }
 
         private fun hasMeshLease(context: Context): Boolean =
@@ -673,6 +677,14 @@ class MeshForegroundService : Service() {
             isInForeground = false
         }
         super.onDestroy()
+    }
+
+    override fun onTimeout(startId: Int) {
+        stopForegroundAndSelf()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        stopForegroundAndSelf()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

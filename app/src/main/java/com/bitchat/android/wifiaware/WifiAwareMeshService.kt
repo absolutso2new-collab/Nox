@@ -996,40 +996,44 @@ class WifiAwareMeshService(private val context: Context) : MeshService, Transpor
             override fun onAvailable(network: Network) {
                 // Only accept once per network request
                 if (!acceptStarted.compareAndSet(false, true)) return
-                // Offload the blocking accept() off the callback thread so we never stall
-                // the (main-thread) ConnectivityManager callback dispatcher.
-                listenerExec.execute {
-                    try {
-                        try { ss.soTimeout = ACCEPT_TIMEOUT_MS } catch (_: Exception) {}
-                        val client = ss.accept()
-                        try { network.bindSocket(client) } catch (e: Exception) { Log.w(TAG, "Server bindSocket EPERM: ${e.message}") }
-                        client.keepAlive = true
-                        Log.i(TAG, "Connected to ${peerId.take(8)} (server)")
-                        val synced = SyncedSocket(client)
-                        activeSocket = synced
-                        connectionTracker.onClientConnected(peerId, synced)
-                        publishControllerDebugSnapshot()
-                        // We only ever accept a single data socket per server request. Close the
-                        // listening ServerSocket now so it can't block a future re-serve (its
-                        // presence makes hasOpenServerSocket() true for the life of the process)
-                        // and so we free the fd/port promptly.
-                        connectionTracker.closeServerSocket(peerId)
-                        try { meshCore.addOrUpdatePeer(peerId, peerId) } catch (_: Exception) {}
-                        listenerExec.execute { listenToPeer(synced, peerId) }
-                        handleSubscriberKeepAlive(synced, peerId, pubSession, peerHandle)
+                // Offload the blocking accept() off the callback thread safely
+                if (!isActive || listenerExec.isShutdown) return
+                try {
+                    listenerExec.execute {
+                        try {
+                            try { ss.soTimeout = ACCEPT_TIMEOUT_MS } catch (_: Exception) {}
+                            val client = ss.accept()
+                            if (!isActive) { runCatching { client.close() }; return@execute }
+                            try { network.bindSocket(client) } catch (e: Exception) { Log.w(TAG, "Server bindSocket EPERM: ${e.message}") }
+                            client.keepAlive = true
+                            Log.i(TAG, "Connected to ${peerId.take(8)} (server)")
+                            val synced = SyncedSocket(client)
+                            activeSocket = synced
+                            connectionTracker.onClientConnected(peerId, synced)
+                            publishControllerDebugSnapshot()
+                            connectionTracker.closeServerSocket(peerId)
+                            try { meshCore.addOrUpdatePeer(peerId, peerId) } catch (_: Exception) {}
+                            try {
+                                listenerExec.execute { listenToPeer(synced, peerId) }
+                            } catch (_: java.util.concurrent.RejectedExecutionException) {
+                                runCatching { synced.close() }
+                                return@execute
+                            }
+                            handleSubscriberKeepAlive(synced, peerId, pubSession, peerHandle)
 
-                        // Kick off Noise handshake for this logical peer
-                        if (myPeerID < peerId) {
-                            meshCore.initiateNoiseHandshake(peerId)
-                        }
-                        // Ensure fast presence even before handshake settles
-                        serviceScope.launch { delay(150); sendBroadcastAnnounce() }
-                    } catch (ioe: IOException) {
-                        if (!ss.isClosed && isActive) {
-                            Log.e(TAG, "SERVER: accept failed for ${peerId.take(8)}", ioe)
-                            handleNetworkFailure(peerId)
+                            if (myPeerID < peerId) {
+                                meshCore.initiateNoiseHandshake(peerId)
+                            }
+                            serviceScope.launch { delay(150); sendBroadcastAnnounce() }
+                        } catch (ioe: IOException) {
+                            if (!ss.isClosed && isActive) {
+                                Log.e(TAG, "SERVER: accept failed for ${peerId.take(8)}", ioe)
+                                handleNetworkFailure(peerId)
+                            }
                         }
                     }
+                } catch (_: java.util.concurrent.RejectedExecutionException) {
+                    runCatching { ss.close() }
                 }
             }
 
@@ -1225,46 +1229,52 @@ class WifiAwareMeshService(private val context: Context) : MeshService, Transpor
                 val lp = cm.getLinkProperties(network)
                 val iface = lp?.interfaceName
 
-                // Offload the blocking connect() off the callback thread.
-                listenerExec.execute {
-                    try {
-                        // Use scoped IPv6 if interface name is available
-                        val scopedAddr = if (iface != null && addr.scopeId == 0) {
-                            try {
-                                Inet6Address.getByAddress(null, addr.address, java.net.NetworkInterface.getByName(iface))
-                            } catch (e: Exception) {
+                // Offload the blocking connect() off the callback thread safely
+                if (!isActive || listenerExec.isShutdown) return
+                try {
+                    listenerExec.execute {
+                        try {
+                            val scopedAddr = if (iface != null && addr.scopeId == 0) {
+                                try {
+                                    Inet6Address.getByAddress(null, addr.address, java.net.NetworkInterface.getByName(iface))
+                                } catch (e: Exception) {
+                                    addr
+                                }
+                            } else {
                                 addr
                             }
-                        } else {
-                            addr
-                        }
 
-                        val sock = connectAwareClientSocket(network, scopedAddr, connectPort, peerId)
-                        Log.i(TAG, "Connected to ${peerId.take(8)} (client)")
+                            val sock = connectAwareClientSocket(network, scopedAddr, connectPort, peerId)
+                            if (!isActive) { runCatching { sock.close() }; return@execute }
+                            Log.i(TAG, "Connected to ${peerId.take(8)} (client)")
 
-                        val synced = SyncedSocket(sock)
-                        activeSocket = synced
-                        connectionTracker.onClientConnected(peerId, synced)
-                        publishControllerDebugSnapshot()
-                        clientSocketFailures.remove(peerId)
-                        try { meshCore.addOrUpdatePeer(peerId, peerId) } catch (_: Exception) {}
-                        listenerExec.execute { listenToPeer(synced, peerId) }
-                        handleServerKeepAlive(synced, peerId, peerHandle)
+                            val synced = SyncedSocket(sock)
+                            activeSocket = synced
+                            connectionTracker.onClientConnected(peerId, synced)
+                            publishControllerDebugSnapshot()
+                            clientSocketFailures.remove(peerId)
+                            try { meshCore.addOrUpdatePeer(peerId, peerId) } catch (_: Exception) {}
+                            try {
+                                listenerExec.execute { listenToPeer(synced, peerId) }
+                            } catch (_: java.util.concurrent.RejectedExecutionException) {
+                                runCatching { synced.close() }
+                                return@execute
+                            }
+                            handleServerKeepAlive(synced, peerId, peerHandle)
 
-                        // Kick off Noise handshake for this logical peer
-                        if (myPeerID < peerId) {
-                            meshCore.initiateNoiseHandshake(peerId)
+                            if (myPeerID < peerId) {
+                                meshCore.initiateNoiseHandshake(peerId)
+                            }
+                            serviceScope.launch { delay(150); sendBroadcastAnnounce() }
+                        } catch (ioe: IOException) {
+                            Log.e(TAG, "CLIENT: socket connect failed to ${peerId.take(8)}", ioe)
+                            if (shouldRequestRoleReversalAfterClientFailure(peerId)) {
+                                requestRoleReversal(peerId, allowForcedClientOverride = true)
+                            }
+                            handleNetworkFailure(peerId)
                         }
-                        // Ensure fast presence even before handshake settles
-                        serviceScope.launch { delay(150); sendBroadcastAnnounce() }
-                    } catch (ioe: IOException) {
-                        Log.e(TAG, "CLIENT: socket connect failed to ${peerId.take(8)}", ioe)
-                        if (shouldRequestRoleReversalAfterClientFailure(peerId)) {
-                            requestRoleReversal(peerId, allowForcedClientOverride = true)
-                        }
-                        handleNetworkFailure(peerId)
                     }
-                }
+                } catch (_: java.util.concurrent.RejectedExecutionException) { }
             }
             override fun onLost(network: Network) {
                 handlePeerDisconnection(peerId, activeSocket)

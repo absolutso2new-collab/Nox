@@ -648,6 +648,58 @@ class ChatViewModel @Inject constructor(
         privateChatSession.start(peerID)
     }
 
+    /**
+     * Parses a friend's Nox code (`npub1...`, `nostr:npub1...`, 64-hex pubkey, or `nox://verify?...&npub=...`)
+     * into a normalized 64-char lowercase hex Nostr public key.
+     */
+    fun parseNoxCodeToPubkeyHex(rawInput: String): String? {
+        val trimmed = rawInput.trim()
+        if (trimmed.isEmpty()) return null
+        val candidate = if (trimmed.contains("://")) {
+            runCatching { android.net.Uri.parse(trimmed).getQueryParameter("npub") }.getOrNull()
+                ?.trim()
+                ?: return null
+        } else {
+            trimmed.removePrefix("nostr:").removePrefix("NOSTR:").trim()
+        }
+        ContactIdentityResolver.nostrPubkeyHex(candidate)?.let { return it }
+        if (candidate.startsWith("npub1", ignoreCase = true)) {
+            val decoded = runCatching { com.bitchat.android.nostr.Bech32.decode(candidate.lowercase()) }.getOrNull()
+            if (decoded != null && decoded.first == "npub" && decoded.second.size == 32) {
+                return decoded.second.joinToString("") { "%02x".format(it) }
+            }
+        }
+        return null
+    }
+
+    /**
+     * Starts an end-to-end encrypted cross-city chat with a friend over Nostr using their Nox code (`npub`).
+     * Works across any cities without Bluetooth or shared Wi-Fi.
+     */
+    suspend fun startAccountNostrChat(rawInput: String): Result<String> {
+        val pubkeyHex = parseNoxCodeToPubkeyHex(rawInput)
+            ?: return Result.failure(IllegalArgumentException("Неверный код Nox (ожидается npub1… или 64-hex)"))
+        val ownPubkey = runCatching {
+            NostrIdentityBridge.getCurrentNostrIdentity(getApplication())?.publicKeyHex
+        }.getOrNull()
+        if (ownPubkey != null && pubkeyHex.equals(ownPubkey, ignoreCase = true)) {
+            return Result.failure(IllegalArgumentException("Это твой собственный код Nox"))
+        }
+        val convKey = "nostr_${pubkeyHex.take(16)}"
+        val interop = com.bitchat.android.nostr.NostrPeerInteropStore.shared
+        interop.recordAccountDmAlias(convKey, pubkeyHex)
+        if (interop.mode(pubkeyHex) == null) {
+            interop.recordMode(com.bitchat.android.nostr.NostrPeerWireMode.BITCHAT_NIP44_V2, pubkeyHex)
+        }
+        runCatching { NostrRelayManager.getInstance(getApplication()).connect() }
+        val opened = privateChatSession.start(convKey)
+        return if (opened) {
+            Result.success(convKey)
+        } else {
+            Result.failure(IllegalStateException("Не удалось открыть чат (контакт заблокирован)"))
+        }
+    }
+
     fun endPrivateChat() = privateChatSession.end()
 
     fun endPrivateChatIfShowing(peerID: String) = privateChatSession.end(expectedConversationID = peerID)
@@ -940,7 +992,14 @@ class ChatViewModel @Inject constructor(
                 override fun signEd25519(data: ByteArray): ByteArray? =
                     runCatching { meshService.signData(data) }.getOrNull()
                 override fun resolveTrustedSigningKey(peerIdHex: String): ByteArray? =
-                    runCatching { meshService.getPeerInfo(peerIdHex)?.signingPublicKey }.getOrNull()
+                    runCatching {
+                        val normalized = peerIdHex.trim()
+                        meshService.getPeerInfo(normalized)?.signingPublicKey
+                            ?: meshService.getPeerInfo(normalized.lowercase())?.signingPublicKey
+                            ?: meshService.getPeerNicknames().keys
+                                .firstOrNull { it.equals(normalized, ignoreCase = true) }
+                                ?.let { meshService.getPeerInfo(it)?.signingPublicKey }
+                    }.getOrNull()
                 override fun verifyEd25519(signature: ByteArray, data: ByteArray, publicKey: ByteArray): Boolean =
                     runCatching {
                         val verifier = org.bouncycastle.crypto.signers.Ed25519Signer()
@@ -966,9 +1025,11 @@ class ChatViewModel @Inject constructor(
                             type = type,
                             timestamp = java.util.Date(),
                             isRelay = false,
+                            isPrivate = true,
+                            recipientNickname = state.getNicknameValue(),
                             senderPeerID = authenticatedPeerId
                         )
-                        messageManager.addMessage(msg)
+                        messageManager.addPrivateMessage(authenticatedPeerId, msg)
                     }
                 },
                 onControlPacket = { authenticatedPeerId, authenticated, bytes ->

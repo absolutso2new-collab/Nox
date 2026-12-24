@@ -137,8 +137,9 @@ object RelayDirectory {
         val R = 6371000.0 // meters
         val dLat = Math.toRadians(lat2 - lat1)
         val dLon = Math.toRadians(lon2 - lon1)
-        val a = sin(dLat / 2).pow(2.0) + cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sin(dLon / 2).pow(2.0)
-        val c = 2 * atan2(sqrt(a), sqrt(1 - a))
+        val a = (sin(dLat / 2).pow(2.0) + cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) * sin(dLon / 2).pow(2.0))
+            .coerceIn(0.0, 1.0)
+        val c = 2 * atan2(sqrt(a), sqrt(1.0 - a))
         return R * c
     }
 
@@ -353,6 +354,8 @@ object RelayDirectory {
                 val lat = parts[1].trim().toDoubleOrNull()
                 val lon = parts[2].trim().toDoubleOrNull()
                 if (url.isEmpty() || lat == null || lon == null) continue
+                if (!lat.isFinite() || !lon.isFinite() || lat !in -90.0..90.0 || lon !in -180.0..180.0) continue
+                if (!url.startsWith("wss://") && !url.startsWith("ws://")) continue
                 if (seen.add(url)) {
                     result.add(RelayInfo(url = url, latitude = lat, longitude = lon))
                 }

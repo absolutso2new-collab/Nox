@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 
 data class VoicePlaybackState(
     val activePath: String? = null,
@@ -40,6 +42,7 @@ object VoicePlaybackController {
     private val _state = MutableStateFlow(VoicePlaybackState())
     val state: StateFlow<VoicePlaybackState> = _state
 
+    private val sessionSeq = AtomicLong(0L)
     private var player: MediaPlayer? = null
     private var progressJob: Job? = null
     private var audioManager: AudioManager? = null
@@ -71,7 +74,9 @@ object VoicePlaybackController {
             }.getOrDefault(0)
             if (ms > 0) {
                 durationCache.put(path, ms)
-                onDuration(ms)
+                withContext(Dispatchers.Main.immediate) {
+                    onDuration(ms)
+                }
             }
         }
     }
@@ -112,6 +117,7 @@ object VoicePlaybackController {
     }
 
     fun stopAll() {
+        sessionSeq.incrementAndGet()
         synchronized(lock) {
             progressJob?.cancel()
             val old = player
@@ -124,6 +130,11 @@ object VoicePlaybackController {
         }
     }
 
+    fun clearAllForPanic() {
+        stopAll()
+        durationCache.evictAll()
+    }
+
     private fun resume(context: Context) {
         synchronized(lock) {
             requestFocus(context.applicationContext)
@@ -134,6 +145,7 @@ object VoicePlaybackController {
     }
 
     private fun startNew(appContext: Context, path: String) {
+        val mySeq = sessionSeq.incrementAndGet()
         scope.launch {
             val old: MediaPlayer?
             synchronized(lock) {
@@ -157,7 +169,14 @@ object VoicePlaybackController {
             }.getOrNull()
 
             if (created == null) {
-                _state.value = VoicePlaybackState(activePath = path, errorPath = path)
+                if (sessionSeq.get() == mySeq) {
+                    _state.value = VoicePlaybackState(activePath = path, errorPath = path)
+                }
+                return@launch
+            }
+
+            if (sessionSeq.get() != mySeq) {
+                runCatching { created.release() }
                 return@launch
             }
 
@@ -166,6 +185,7 @@ object VoicePlaybackController {
 
             created.setOnCompletionListener {
                 synchronized(lock) {
+                    if (player !== created) return@synchronized
                     progressJob?.cancel()
                     abandonFocus()
                     runCatching { created.seekTo(0) }
@@ -173,23 +193,48 @@ object VoicePlaybackController {
                 }
             }
             created.setOnErrorListener { _, _, _ ->
-                stopAll()
-                _state.value = VoicePlaybackState(activePath = path, errorPath = path)
+                var wasCurrent = false
+                synchronized(lock) {
+                    if (player === created) {
+                        wasCurrent = true
+                    }
+                }
+                if (wasCurrent) {
+                    stopAll()
+                    _state.value = VoicePlaybackState(activePath = path, errorPath = path)
+                }
                 true
             }
 
+            var stalePlayerToRelease: MediaPlayer? = null
             synchronized(lock) {
-                player = created
-                requestFocus(appContext)
-                created.start()
-                _state.value = VoicePlaybackState(
-                    activePath = path,
-                    isPlaying = true,
-                    progress = 0f,
-                    durationMs = dur,
-                )
-                startProgressTicker()
+                if (sessionSeq.get() != mySeq) {
+                    stalePlayerToRelease = created
+                } else {
+                    val prev = player
+                    if (prev != null && prev !== created) {
+                        stalePlayerToRelease = prev
+                    }
+                    player = created
+                    requestFocus(appContext)
+                    val startedOk = runCatching { created.start() }.isSuccess
+                    if (startedOk) {
+                        _state.value = VoicePlaybackState(
+                            activePath = path,
+                            isPlaying = true,
+                            progress = 0f,
+                            durationMs = dur,
+                        )
+                        startProgressTicker()
+                    } else {
+                        player = null
+                        stalePlayerToRelease = created
+                        abandonFocus()
+                        _state.value = VoicePlaybackState(activePath = path, errorPath = path)
+                    }
+                }
             }
+            stalePlayerToRelease?.let { runCatching { it.release() } }
         }
     }
 

@@ -48,8 +48,10 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -112,6 +114,7 @@ fun VerificationSheet(
     if (!isPresented) return
 
     var selectedTab by rememberSaveable { mutableStateOf(if (startsScanning) 1 else 0) } // 0 = My Code, 1 = Scan
+    val scope = rememberCoroutineScope()
     val nickname by viewModel.nickname.collectAsStateWithLifecycle()
     val qrString = rememberMyQrString(viewModel, nickname)
 
@@ -157,6 +160,15 @@ fun VerificationSheet(
                             val qr = VerificationService.verifyScannedQR(code)
                             if (qr != null && viewModel.beginQRVerification(qr)) {
                                 selectedTab = 0
+                            } else {
+                                val candidate = qr?.npub ?: code
+                                if (viewModel.parseNoxCodeToPubkeyHex(candidate) != null) {
+                                    scope.launch {
+                                        if (viewModel.startAccountNostrChat(candidate).isSuccess) {
+                                            onDismiss()
+                                        }
+                                    }
+                                }
                             }
                         }
                     )

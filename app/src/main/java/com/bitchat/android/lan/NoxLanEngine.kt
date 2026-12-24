@@ -139,7 +139,13 @@ class NoxLanEngine(context: Context) {
     )
 
     private val appContext = context.applicationContext
-    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val exceptionHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, err ->
+        Log.w(TAG, "LAN coroutine caught exception: ${err.message}")
+    }
+    private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
+    private val seenClientNonces = object : LinkedHashMap<String, Long>(64, 0.75f, false) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > 1024
+    }
     private val nsdManager: NsdManager? = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
     private val wifiManager: WifiManager? = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     private val powerManager: AndroidPowerManager? = appContext.getSystemService(Context.POWER_SERVICE) as? AndroidPowerManager
@@ -188,7 +194,7 @@ class NoxLanEngine(context: Context) {
         synchronized(stateLock) {
             stopInternal(cancelScope = false)
             if (!scope.isActive) {
-                scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + exceptionHandler)
             }
             identityProvider = identity
             onControlPacketCallback = onControlPacket
@@ -216,9 +222,12 @@ class NoxLanEngine(context: Context) {
                         runCatching { client.close() }
                         continue
                     }
-                    launch {
+                    scope.launch {
                         try {
                             handleIncomingConnection(client, incomingDir, onFileReceived)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "LAN incoming connection rejected/failed: ${e.message}")
+                            runCatching { client.close() }
                         } finally {
                             activeIncomingCount.decrementAndGet()
                         }
@@ -289,6 +298,7 @@ class NoxLanEngine(context: Context) {
         fileServerJob?.cancel()
         fileServerJob = null
         _peers.value = emptyList()
+        activeTransferLeases.set(0)
         releaseAllTransferLocks()
         if (cancelScope) {
             scope.cancel()
@@ -325,8 +335,19 @@ class NoxLanEngine(context: Context) {
     }
 
     private fun releaseTransferLocks() {
-        if (activeTransferLeases.decrementAndGet().coerceAtLeast(0) == 0) {
+        val remaining = activeTransferLeases.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
+        if (remaining == 0) {
             releaseAllTransferLocks()
+        }
+    }
+
+    private fun renewWakeLockIfHeld() {
+        synchronized(stateLock) {
+            runCatching {
+                if (activeTransferLeases.get() > 0 && wakeLock?.isHeld == true) {
+                    wakeLock?.acquire(15 * 60 * 1000L)
+                }
+            }
         }
     }
 
@@ -343,6 +364,7 @@ class NoxLanEngine(context: Context) {
     suspend fun sendUriFile(
         peer: LanPeer,
         uri: Uri,
+        expectedPeerId: String = peer.peerId,
         onProgress: (Long, Long) -> Unit = { _, _ -> },
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val transferId = UUID.randomUUID().toString()
@@ -368,12 +390,15 @@ class NoxLanEngine(context: Context) {
                 socket.use { s ->
                     val out = DataOutputStream(BufferedOutputStream(s.getOutputStream(), CHUNK_SIZE))
                     val inp = DataInputStream(BufferedInputStream(s.getInputStream()))
-                    val keys = performClientHandshake(inp, out, FRAME_FILE, peer.peerId)
+                    val keys = performClientHandshake(inp, out, FRAME_FILE, expectedPeerId)
+                    require(keys.authenticated) {
+                        "Пир не прошёл криптографическую проверку Ed25519"
+                    }
 
                     // Chunk 0: encrypted metadata header (filename + size hidden from sniffers)
                     val metaBytes = ByteArrayOutputStream().use { bos ->
                         DataOutputStream(bos).apply {
-                            writeUTF(fileName)
+                            writeUTF(fileName.take(180))
                             writeLong(fileSize)
                             flush()
                         }
@@ -387,12 +412,14 @@ class NoxLanEngine(context: Context) {
                     var sent = 0L
                     var chunkIndex = 1L
                     var lastUiUpdate = 0L
+                    var lastWakeRenew = System.currentTimeMillis()
 
                     val stream = appContext.contentResolver.openInputStream(uri)
                         ?: error("Не удалось открыть файл")
                     stream.use { input ->
-                        while (true) {
-                            val read = input.read(plainBuf)
+                        while (sent < fileSize) {
+                            val remaining = (fileSize - sent).coerceAtMost(CHUNK_SIZE.toLong()).toInt()
+                            val read = input.read(plainBuf, 0, remaining)
                             if (read <= 0) break
                             val isFinal = (sent + read) >= fileSize
                             val flag = if (isFinal) CHUNK_FLAG_FINAL else CHUNK_FLAG_DATA
@@ -402,6 +429,10 @@ class NoxLanEngine(context: Context) {
                             out.write(encrypted)
                             sent += read
                             val now = System.currentTimeMillis()
+                            if (now - lastWakeRenew >= 10 * 60 * 1000L) {
+                                lastWakeRenew = now
+                                renewWakeLockIfHeld()
+                            }
                             if (now - lastUiUpdate >= 150L || sent >= fileSize) {
                                 lastUiUpdate = now
                                 onProgress(sent, fileSize)
@@ -411,6 +442,8 @@ class NoxLanEngine(context: Context) {
                     }
                     out.writeByte(0x7F) // explicit EOF marker
                     out.flush()
+                    val ack = inp.readByte()
+                    require(ack == 0x06.toByte()) { "Получатель не подтвердил приём файла" }
                     updateTransfer(LanTransferProgress(transferId, fileName, sent, fileSize, isOutgoing = true, completed = true))
                 }
             }.onFailure { err ->
@@ -426,7 +459,7 @@ class NoxLanEngine(context: Context) {
         val idProv = identityProvider
         val signedPayload = buildSignedControlEnvelope(payload, idProv) ?: return
         val targets = if (!targetPeerId.isNullOrBlank()) {
-            _peers.value.filter { it.peerId.equals(targetPeerId, ignoreCase = true) || it.peerId.startsWith(targetPeerId.take(8), ignoreCase = true) }
+            _peers.value.filter { it.peerId.equals(targetPeerId, ignoreCase = true) }
         } else {
             _peers.value
         }
@@ -469,7 +502,7 @@ class NoxLanEngine(context: Context) {
     ) {
         client.use { socket ->
             socket.receiveBufferSize = TCP_BUFFER_BYTES
-            socket.soTimeout = TCP_READ_TIMEOUT_MS
+            socket.soTimeout = 5_000 // short timeout during handshake to prevent slot exhaustion
             val inp = DataInputStream(BufferedInputStream(socket.getInputStream(), CHUNK_SIZE))
             val out = DataOutputStream(BufferedOutputStream(socket.getOutputStream()))
 
@@ -480,6 +513,11 @@ class NoxLanEngine(context: Context) {
             }
             val purpose = inp.readByte()
             val keys = performServerHandshake(inp, out, purpose) ?: return
+            if (!keys.authenticated) {
+                Log.w(TAG, "Rejected unauthenticated LAN peer")
+                return
+            }
+            socket.soTimeout = TCP_READ_TIMEOUT_MS
 
             when (purpose) {
                 FRAME_CONTROL -> {
@@ -493,7 +531,7 @@ class NoxLanEngine(context: Context) {
                         }
                     }
                 }
-                FRAME_FILE -> handleIncomingEncryptedFile(inp, keys, dir, onFileReceived)
+                FRAME_FILE -> handleIncomingEncryptedFile(inp, out, keys, dir, onFileReceived)
                 else -> Log.w(TAG, "Unknown LAN frame purpose: $purpose")
             }
         }
@@ -501,10 +539,12 @@ class NoxLanEngine(context: Context) {
 
     private fun handleIncomingEncryptedFile(
         inp: DataInputStream,
+        outStream: DataOutputStream,
         keys: HandshakeKeys,
         dir: File,
         onReceived: (String, File) -> Unit,
     ) {
+        if (!keys.authenticated) return
         acquireTransferLocks()
         val transferId = UUID.randomUUID().toString()
         var sanitized = "nox_file.bin"
@@ -528,6 +568,7 @@ class NoxLanEngine(context: Context) {
             sanitized = File(rawName).name
                 .replace(Regex("[\\\\/:*?\"<>|]"), "_")
                 .trim('.')
+                .take(120)
                 .ifBlank { "nox_${System.currentTimeMillis()}.bin" }
             val uniqueName = "${System.currentTimeMillis()}_$sanitized"
             val canonicalDir = dir.canonicalFile
@@ -568,10 +609,18 @@ class NoxLanEngine(context: Context) {
                 }
             }
             if (sawFinal && received == declaredSize && pf.renameTo(finalFile)) {
+                runCatching {
+                    outStream.writeByte(0x06)
+                    outStream.flush()
+                }
                 updateTransfer(LanTransferProgress(transferId, sanitized, received, declaredSize, isOutgoing = false, completed = true))
                 onReceived(keys.remotePeerId, finalFile)
             } else {
                 pf.delete()
+                runCatching {
+                    outStream.writeByte(0x15)
+                    outStream.flush()
+                }
                 updateTransfer(LanTransferProgress(transferId, sanitized, received, declaredSize, isOutgoing = false, error = "Неполная передача"))
             }
         } catch (e: Exception) {
@@ -641,16 +690,12 @@ class NoxLanEngine(context: Context) {
             digest()
         }
 
-        // Strict Ed25519 MITM verification whenever the remote peer has a known trusted signing key
+        // Fail-closed Ed25519 MITM verification: require known trusted signing key for expected target peer
         val trustedKey = idProv?.resolveTrustedSigningKey(targetPeerId)
-            ?: idProv?.resolveTrustedSigningKey(remotePeerId)
-        val authenticated = if (trustedKey != null) {
-            val ok = sigR.size == 64 && idProv?.verifyEd25519(sigR, "NOX_LAN_V3_R".toByteArray() + transcriptHash, trustedKey) == true
-            require(ok) { "LAN peer failed Ed25519 identity verification (possible MITM)" }
-            true
-        } else {
-            false
-        }
+            ?: throw SecurityException("Неизвестный LAN-пир: требуется подтверждённый ключ Ed25519")
+        val okSig = sigR.size == 64 && idProv.verifyEd25519(sigR, "NOX_LAN_V3_R".toByteArray() + transcriptHash, trustedKey)
+        require(okSig) { "LAN peer failed Ed25519 identity verification (possible MITM)" }
+        val authenticated = true
 
         val shared = ByteArray(X25519.POINT_SIZE)
         try {
@@ -676,7 +721,26 @@ class NoxLanEngine(context: Context) {
         val ephPubI = ByteArray(X25519.POINT_SIZE).also { inp.readFully(it) }
         val nonceI = ByteArray(16).also { inp.readFully(it) }
         val ts = inp.readLong()
-        if (kotlin.math.abs(System.currentTimeMillis() - ts) > 120_000L) return null
+        val nowMs = System.currentTimeMillis()
+        if (kotlin.math.abs(nowMs - ts) > 120_000L) return null
+
+        val nonceKey = "$remotePeerId:${nonceI.joinToString("") { "%02x".format(it) }}"
+        val isReplay = synchronized(seenClientNonces) {
+            val it = seenClientNonces.entries.iterator()
+            while (it.hasNext()) {
+                if (nowMs - it.next().value > 120_000L) it.remove()
+            }
+            if (seenClientNonces.containsKey(nonceKey)) {
+                true
+            } else {
+                seenClientNonces[nonceKey] = nowMs
+                false
+            }
+        }
+        if (isReplay) {
+            Log.w(TAG, "Rejected replayed LAN ClientHello nonce")
+            return null
+        }
 
         val sigILen = inp.readUnsignedShort()
         if (sigILen !in 0..128) return null
@@ -696,17 +760,13 @@ class NoxLanEngine(context: Context) {
             bos.toByteArray()
         }
 
-        val idProv = identityProvider
-        val trustedKey = idProv?.resolveTrustedSigningKey(remotePeerId)
-        val authenticated = if (trustedKey != null) {
-            if (sigI.size != 64 || idProv?.verifyEd25519(sigI, "NOX_LAN_V3_I".toByteArray() + helloBody, trustedKey) != true) {
-                Log.w(TAG, "Rejected LAN client failing Ed25519 verification")
-                return null
-            }
-            true
-        } else {
-            false
+        val idProv = identityProvider ?: return null
+        val trustedKey = idProv.resolveTrustedSigningKey(remotePeerId)
+        if (trustedKey == null || sigI.size != 64 || !idProv.verifyEd25519(sigI, "NOX_LAN_V3_I".toByteArray() + helloBody, trustedKey)) {
+            Log.w(TAG, "Rejected unauthenticated or forged LAN client")
+            return null
         }
+        val authenticated = true
 
         val ephPrivR = ByteArray(X25519.SCALAR_SIZE)
         val ephPubR = ByteArray(X25519.POINT_SIZE)
@@ -778,7 +838,8 @@ class NoxLanEngine(context: Context) {
             }
             bos.toByteArray()
         }
-        val sig = idProv?.signEd25519("NOX_CTRL_V1".toByteArray() + body) ?: ByteArray(0)
+        val sig = idProv?.signEd25519("NOX_CTRL_V1".toByteArray() + body)
+        if (sig == null || sig.size != 64) return null
         return ByteArrayOutputStream().use { bos ->
             DataOutputStream(bos).apply {
                 writeInt(body.size)
@@ -803,12 +864,10 @@ class NoxLanEngine(context: Context) {
         val sigLen = inp.readUnsignedShort()
         val sig = ByteArray(sigLen).also { if (sigLen > 0) inp.readFully(it) }
 
-        val trustedKey = idProv?.resolveTrustedSigningKey(remotePeerId)
-        if (trustedKey != null) {
-            if (sig.size != 64 || idProv?.verifyEd25519(sig, "NOX_CTRL_V1".toByteArray() + body, trustedKey) != true) {
-                Log.w(TAG, "Rejected forged LAN control packet from $remotePeerId")
-                return null
-            }
+        val trustedKey = idProv?.resolveTrustedSigningKey(remotePeerId) ?: return null
+        if (sig.size != 64 || !idProv.verifyEd25519(sig, "NOX_CTRL_V1".toByteArray() + body, trustedKey)) {
+            Log.w(TAG, "Rejected forged LAN control packet")
+            return null
         }
         val bodyIn = DataInputStream(ByteArrayInputStream(body))
         val ts = bodyIn.readLong()
@@ -838,7 +897,15 @@ class NoxLanEngine(context: Context) {
     }
 
     private fun updateTransfer(progress: LanTransferProgress) {
-        _transfers.update { current -> current + (progress.transferId to progress) }
+        _transfers.update { current ->
+            val next = LinkedHashMap(current)
+            next[progress.transferId] = progress
+            while (next.size > 32) {
+                val oldestKey = next.keys.firstOrNull() ?: break
+                next.remove(oldestKey)
+            }
+            next
+        }
     }
 
     private fun chunkNonce(baseNonce: ByteArray, index: Long): ByteArray {

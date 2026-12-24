@@ -81,7 +81,7 @@ class ArtiTorManager internal constructor(
         private const val TAG = "ArtiTorManager"
         internal const val DEFAULT_SOCKS_PORT = 9060
         internal const val RESTART_DELAY_MS = 2_000L
-        internal const val INACTIVITY_TIMEOUT_MS = 5_000L
+        internal const val INACTIVITY_TIMEOUT_MS = 15_000L
         internal const val MAX_RETRY_ATTEMPTS = 5
         internal const val STOP_TIMEOUT_MS = 7_000L
         internal const val BACKGROUND_DORMANT_DELAY_MS = 15_000L
@@ -389,6 +389,7 @@ class ArtiTorManager internal constructor(
                         )
                         currentSocksPort = DEFAULT_SOCKS_PORT
                         bindRetryAttempts = 0
+                        retryAttempts = 0
                         lifecycleState = LifecycleState.STOPPED
                         resetNetworkConnections()
                     }
@@ -640,7 +641,21 @@ class ArtiTorManager internal constructor(
                 _statusFlow.value.bootstrapPercent < 100 &&
                 lifecycleState == LifecycleState.RUNNING
             ) {
-                Log.w(TAG, "Bootstrap inactivity detected (${timeSinceLastActivity}ms), restarting Arti")
+                if (retryAttempts >= MAX_RETRY_ATTEMPTS) {
+                    Log.e(TAG, "Tor bootstrap stalled after $MAX_RETRY_ATTEMPTS retries; marking ERROR")
+                    stopArtiInternal()
+                    lifecycleState = LifecycleState.STOPPED
+                    _statusFlow.update {
+                        it.copy(
+                            running = false,
+                            bootstrapPercent = 0,
+                            state = TorState.ERROR
+                        )
+                    }
+                    return@launch
+                }
+                retryAttempts++
+                Log.w(TAG, "Bootstrap inactivity detected (${timeSinceLastActivity}ms, attempt $retryAttempts/$MAX_RETRY_ATTEMPTS), restarting Arti")
                 currentApplication?.let { launchRestart(it) }
             }
         }

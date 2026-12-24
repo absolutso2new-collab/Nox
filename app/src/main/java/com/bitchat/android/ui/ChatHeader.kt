@@ -175,8 +175,13 @@ internal fun rememberTorConnectionVisual(normal: Color): TorConnectionVisual {
         torStatus.mode == TorMode.OFF -> TorConnectionVisual(normal, isProgress = false)
         torStatus.running && torStatus.bootstrapPercent >= 100 ->
             TorConnectionVisual(normal, isProgress = false)
-        torStatus.running -> TorConnectionVisual(mutedConnecting, isProgress = true)
-        else -> TorConnectionVisual(mutedFailed, isProgress = true)
+        torStatus.state == ArtiTorManager.TorState.ERROR ->
+            TorConnectionVisual(mutedFailed, isProgress = false)
+        torStatus.running ||
+            torStatus.state == ArtiTorManager.TorState.STARTING ||
+            torStatus.state == ArtiTorManager.TorState.BOOTSTRAPPING ->
+            TorConnectionVisual(mutedConnecting, isProgress = true)
+        else -> TorConnectionVisual(mutedFailed, isProgress = false)
     }
 
     val animatedTint by animatePaperColorAsState(

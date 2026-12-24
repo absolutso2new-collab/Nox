@@ -1,6 +1,7 @@
 package com.bitchat.android.ui.globe
 
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
@@ -83,7 +84,9 @@ internal class GlobeRenderer {
         centerLon: Double,
         fill: Color,
         coastline: Color,
-        coastlineWidth: Float
+        coastlineWidth: Float,
+        landBrush: Brush? = null,
+        shelfColor: Color? = null
     ) {
         landPath.rewind()
         coastPath.reset()
@@ -115,14 +118,18 @@ internal class GlobeRenderer {
                     invertedLandPath.fillType = PathFillType.EvenOdd
                     invertedLandPath.addOval(Rect(cx - r, cy - r, cx + r, cy + r))
                     invertedLandPath.addPolygon(clipped, counterClockwise = null)
-                    drawPath(invertedLandPath, fill)
+                    if (landBrush != null) drawPath(invertedLandPath, landBrush) else drawPath(invertedLandPath, fill)
                 } else {
                     landPath.addPolygon(clipped, counterClockwise = true)
                 }
             }
             coastPath.addProjectedLine(projected, n, closed = true, cx, cy, r, clip)
         }
-        drawPath(landPath, fill)
+        // Subtle bathymetric coastal shelf glow around landmasses before land fill.
+        if (shelfColor != null && shelfColor.alpha > 0f) {
+            drawPath(coastPath.path, shelfColor, style = Stroke(width = coastlineWidth * 5.5f))
+        }
+        if (landBrush != null) drawPath(landPath, landBrush) else drawPath(landPath, fill)
         // Coastlines go on after every fill, so a continent can never cover an island's outline.
         drawPath(coastPath.path, coastline, style = Stroke(width = coastlineWidth))
     }

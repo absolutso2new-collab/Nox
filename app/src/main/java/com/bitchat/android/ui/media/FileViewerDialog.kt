@@ -106,15 +106,40 @@ private fun String.withoutLeadingSymbols(): String =
  */
 private fun openStoredFile(context: Context, path: String, mimeType: String) {
     try {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(path))
+        val target = File(path).canonicalFile
+        val filesRoot = context.filesDir.canonicalFile.path
+        val cacheRoot = context.cacheDir.canonicalFile.path
+        val targetPath = target.path
+        val isOwned = targetPath.startsWith(filesRoot + File.separator) ||
+            targetPath.startsWith(cacheRoot + File.separator)
+        if (!isOwned || !target.isFile) {
+            Toast.makeText(context, R.string.file_unavailable, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val lowerMime = mimeType.lowercase()
+        val ext = target.extension.lowercase()
+        val safeMime = when {
+            lowerMime in setOf(
+                "text/html",
+                "application/xhtml+xml",
+                "image/svg+xml",
+                "application/vnd.android.package-archive",
+                "application/x-sh",
+                "text/javascript",
+                "application/javascript"
+            ) || ext in setOf("apk", "html", "htm", "svg", "js", "sh") -> "application/octet-stream"
+            else -> mimeType
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
         val view = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(uri, mimeType)
+            .setDataAndType(uri, safeMime)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            .apply { clipData = ClipData.newRawUri("", uri) }
         try {
             context.startActivity(view)
         } catch (_: ActivityNotFoundException) {
             val send = Intent(Intent.ACTION_SEND)
-                .setType(mimeType)
+                .setType(safeMime)
                 .putExtra(Intent.EXTRA_STREAM, uri)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             // The chooser hands on the permission only for what the clip data names.

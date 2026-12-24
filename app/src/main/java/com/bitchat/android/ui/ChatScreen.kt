@@ -210,10 +210,13 @@ fun ChatScreen(
         val headerHeight = ChatHeaderHeight
         val statusBarHeight = WindowInsets.pageTop.asPaddingValues().calculateTopPadding()
 
-        // Bridge file share from lower-level input to ViewModel
-        LaunchedEffect(Unit) {
+        // Bridge file share from lower-level input to ViewModel without leaking ViewModel on dispose
+        DisposableEffect(viewModel) {
             com.bitchat.android.ui.events.FileShareDispatcher.setHandler { peer, channel, path ->
                 viewModel.sendFileNote(peer, channel, path)
+            }
+            onDispose {
+                com.bitchat.android.ui.events.FileShareDispatcher.setHandler(null)
             }
         }
 

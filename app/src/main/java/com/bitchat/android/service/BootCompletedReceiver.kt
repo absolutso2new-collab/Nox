@@ -7,6 +7,7 @@ import com.bitchat.android.panic.StartupWipe
 
 class BootCompletedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
         if (StartupWipe.isIncompleteOnLaunch) return
         // Ensure preferences are initialized on cold boot before reading values
         try { MeshServicePreferences.init(context.applicationContext) } catch (_: Exception) { }

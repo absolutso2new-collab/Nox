@@ -119,6 +119,8 @@ fun MeshPeerListSheet(
         shownOthers.size + shownBridged.size + (shownGeohashPeople?.count ?: 0)
 
     var showsNewGroup by rememberSaveable { mutableStateOf(false) }
+    var showsAddByCode by rememberSaveable { mutableStateOf(false) }
+    var addFriendError by remember { mutableStateOf<String?>(null) }
     var leaving by remember { mutableStateOf<ConversationSummary?>(null) }
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -345,6 +347,17 @@ fun MeshPeerListSheet(
             title = { BitchatSheetTitle(text = stringResource(id = R.string.messages_title)) },
             backgroundAlpha = topBarAlpha,
             actions = {
+                PaperIconButton(
+                    icon = PaperIcons.UserPlus,
+                    contentDescription = "Написать другу по коду",
+                    onClick = {
+                        addFriendError = null
+                        showsAddByCode = true
+                    },
+                    size = 36.dp,
+                    iconSize = 18.dp,
+                    modifier = Modifier.padding(end = 6.dp)
+                )
                 if (!isLocationChannel) {
                     PaperIconButton(
                         icon = PaperIcons.QrCode,
@@ -393,6 +406,22 @@ fun MeshPeerListSheet(
             viewModel = viewModel,
             // A created group opens its own chat on top of this page.
             onDismiss = { showsNewGroup = false }
+        )
+    }
+    if (showsAddByCode) {
+        AddFriendByCodeDialog(
+            errorMessage = addFriendError,
+            onDismiss = { showsAddByCode = false },
+            onSubmit = { rawCode ->
+                scope.launch {
+                    val res = viewModel.startAccountNostrChat(rawCode)
+                    if (res.isSuccess) {
+                        showsAddByCode = false
+                    } else {
+                        addFriendError = res.exceptionOrNull()?.message ?: "Неверный код"
+                    }
+                }
+            }
         )
     }
     unblocking?.let { (conversationID, name) ->

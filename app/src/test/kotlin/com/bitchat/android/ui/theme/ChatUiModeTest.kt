@@ -8,13 +8,18 @@ import org.junit.Test
 class ChatUiModeTest {
 
     @Test
-    fun `persisted legacy values migrate cleanly to Paper and Matrix`() {
-        assertEquals(ChatUiMode.Paper, ChatUiMode.fromPersisted(null))
-        assertEquals(ChatUiMode.Paper, ChatUiMode.fromPersisted(""))
+    fun `persisted legacy values migrate cleanly to Amoled, Paper, and Matrix`() {
+        assertEquals(ChatUiMode.Amoled, ChatUiMode.fromPersisted(null))
+        assertEquals(ChatUiMode.Amoled, ChatUiMode.fromPersisted(""))
         assertEquals(ChatUiMode.Paper, ChatUiMode.fromPersisted("Bubbles"))
         assertEquals(ChatUiMode.Paper, ChatUiMode.fromPersisted("BUBBLES"))
         assertEquals(ChatUiMode.Paper, ChatUiMode.fromPersisted("Paper"))
-        assertEquals(ChatUiMode.Paper, ChatUiMode.fromPersisted("unknown"))
+        assertEquals(ChatUiMode.Amoled, ChatUiMode.fromPersisted("unknown"))
+        assertEquals(ChatUiMode.Amoled, ChatUiMode.fromPersisted("Amoled"))
+        assertEquals(ChatUiMode.Midnight, ChatUiMode.fromPersisted("Midnight"))
+        assertEquals(ChatUiMode.Obsidian, ChatUiMode.fromPersisted("Obsidian"))
+        assertEquals(ChatUiMode.Nord, ChatUiMode.fromPersisted("Nord"))
+        assertEquals(ChatUiMode.Crimson, ChatUiMode.fromPersisted("Crimson"))
         assertEquals(ChatUiMode.Matrix, ChatUiMode.fromPersisted("Matrix"))
         assertEquals(ChatUiMode.Matrix, ChatUiMode.fromPersisted("MATRIX"))
         assertEquals(ChatUiMode.Matrix, ChatUiMode.fromPersisted("matrix"))

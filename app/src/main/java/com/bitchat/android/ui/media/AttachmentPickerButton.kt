@@ -85,12 +85,9 @@ fun AttachmentPickerButton(
         val callback = latestOnFileReady
         AttachmentIoScope.launch {
             val lan = NoxLanEngine.getInstance(appContext)
-            // Only send over Wi-Fi LAN to an explicitly matched direct peer (never leak to random peer in public chat)
+            // Only send over Wi-Fi LAN to an explicitly matched direct peer (exact peerId, no 8-char prefix spoofing)
             val matchedPeer = if (!toPeer.isNullOrBlank()) {
-                lan.peers.value.firstOrNull {
-                    it.peerId.equals(toPeer, ignoreCase = true) ||
-                        (toPeer.length >= 8 && it.peerId.startsWith(toPeer.take(8), ignoreCase = true))
-                }
+                lan.peers.value.firstOrNull { it.peerId.equals(toPeer, ignoreCase = true) }
             } else {
                 null
             }
@@ -99,7 +96,7 @@ fun AttachmentPickerButton(
                 withContext(Dispatchers.Main) {
                     Toast.makeText(appContext, "Шифрованная отправка по Wi-Fi LAN…", Toast.LENGTH_SHORT).show()
                 }
-                val result = lan.sendUriFile(matchedPeer, uri) { sent, total ->
+                val result = lan.sendUriFile(matchedPeer, uri, expectedPeerId = toPeer!!) { sent, total ->
                     val pct = if (total > 0L) ((sent * 100L) / total).toInt().coerceIn(0, 100) else 0
                     if (pct >= lastPct + 25 && pct < 100) {
                         lastPct = pct
@@ -131,6 +128,19 @@ fun AttachmentPickerButton(
                 }
                 val copied = FileUtils.copyFileForSending(appContext, uri)
                 if (!copied.isNullOrBlank()) {
+                    val copiedFile = File(copied)
+                    if (copiedFile.length() > BLE_SAFE_FILE_CAP_BYTES) {
+                        val sizeText = FileUtils.formatFileSize(copiedFile.length())
+                        FileUtils.deleteStoredMediaPaths(appContext, listOf(copied))
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(
+                                appContext,
+                                "Файл ($sizeText) больше лимита без Wi-Fi LAN.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                        return@launch
+                    }
                     withContext(Dispatchers.Main) { callback(toPeer, toChan, copied) }
                 } else {
                     withContext(Dispatchers.Main) {

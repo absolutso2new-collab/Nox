@@ -37,8 +37,21 @@ class PaperPaletteContrastTest {
     }
 
     @Test
+    fun allNoxDarkPalettesMeetWcagAA() {
+        assertPaletteContrast("DarkAmoled", DarkAmoledPalette)
+        assertPaletteContrast("DarkMidnight", DarkMidnightPalette)
+        assertPaletteContrast("DarkObsidian", DarkObsidianPalette)
+        assertPaletteContrast("DarkNord", DarkNordPalette)
+        assertPaletteContrast("DarkCrimson", DarkCrimsonPalette)
+    }
+
+    @Test
     fun sosLabelStaysReadableWhileTheButtonFills() {
-        for (p in listOf(LightPaperPalette, DarkPaperPalette, LightMatrixPalette, DarkMatrixPalette)) {
+        val allPalettes = listOf(
+            LightPaperPalette, DarkPaperPalette, LightMatrixPalette, DarkMatrixPalette,
+            DarkAmoledPalette, DarkMidnightPalette, DarkObsidianPalette, DarkNordPalette, DarkCrimsonPalette
+        )
+        for (p in allPalettes) {
             val filled = p.sosHoldFill.compositeOver(p.accentRed)
             val ratio = contrastRatio(p.onAccentRed, filled)
             assertTrue("SOS label on $filled is $ratio", ratio >= 4.5)

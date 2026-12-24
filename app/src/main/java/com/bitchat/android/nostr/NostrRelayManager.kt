@@ -266,6 +266,17 @@ class NostrRelayManager internal constructor(
         }
     }
 
+    private fun unregisterNetworkCallback() {
+        val cb = connectivityCallback ?: return
+        connectivityCallback = null
+        networkCallbackRegistered.set(false)
+        try {
+            val cm = appContext?.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.unregisterNetworkCallback(cb)
+        } catch (_: Exception) {
+        }
+    }
+
     internal fun reconnectDisconnectedRelays(resetBackoff: Boolean) {
         if (!desiredConnected.get()) return
         val snapshot = synchronized(relaysList) {
@@ -1049,6 +1060,7 @@ class NostrRelayManager internal constructor(
     fun disconnect() {
         Log.i(TAG, "Disconnecting from all Nostr relays")
         desiredConnected.set(false)
+        unregisterNetworkCallback()
 
         // Stop subscription validation
         stopSubscriptionValidation()
@@ -1977,33 +1989,37 @@ class NostrRelayManager internal constructor(
             
             when (response) {
                 is NostrResponse.Event -> {
-                    // Verify Schnorr signature BEFORE deduplication so a malicious relay
-                    // cannot poison eventDeduplicator and suppress valid events from honest relays.
-                    if (!response.event.isValidSignature()) {
-                        Log.w(TAG, "Dropping Nostr event with invalid signature from $relayUrl")
-                        return
-                    }
                     // Update relay stats without copying and re-emitting _relays on every event
                     synchronized(relaysList) {
                         relaysList.find { it.url == relayUrl }?.let { relay ->
                             relay.messagesReceived += 1
                         }
                     }
-                    
-                    // CLIENT-SIDE FILTER ENFORCEMENT: Ensure this event matches the subscription's filter
+
+                    // CLIENT-SIDE FILTER ENFORCEMENT BEFORE expensive Schnorr verification
                     val subscriptionInfo = activeSubscriptions[response.subscriptionId]
                         ?: return
                     if (!isNetworkActionAllowed(subscriptionInfo.liveLocationToken)) return
-                    subscriptionInfo.let { subInfo ->
-                        val matches = try { subInfo.filter.matches(response.event) } catch (e: Exception) { true }
-                        if (!matches) {
-                            // Do NOT call deduplicator here to allow the correct subscription to process it later
-                            return
-                        }
+                    val matches = try { subscriptionInfo.filter.matches(response.event) } catch (_: Exception) { true }
+                    if (!matches) {
+                        // Do NOT call deduplicator here to allow the correct subscription to process it later
+                        return
                     }
 
                     if (subscriptionInfo.observeOnly) {
                         messageHandlers[response.subscriptionId]?.invoke(response.event)
+                        return
+                    }
+
+                    // Fast read-only dedup check avoids redundant BIP-340 verification across 5+ relays
+                    if (eventDeduplicator.contains(response.event.id)) {
+                        return
+                    }
+
+                    // Verify Schnorr signature BEFORE inserting into deduplicator so a malicious relay
+                    // cannot poison eventDeduplicator and suppress valid events from honest relays.
+                    if (!response.event.isValidSignature()) {
+                        Log.w(TAG, "Dropping Nostr event with invalid signature")
                         return
                     }
 
@@ -2067,7 +2083,8 @@ class NostrRelayManager internal constructor(
                     // No action needed
                 }
             }
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            if (e is VirtualMachineError && e !is StackOverflowError) throw e
             Log.e(TAG, "Failed to parse relay message")
         }
     }

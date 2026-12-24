@@ -32,11 +32,22 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.BasicTextField
 import com.bitchat.android.util.RtlBidiHelper
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import com.bitchat.android.ui.globe.OfflinePlace
+import com.bitchat.android.ui.globe.OfflinePlaceIndex
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -208,43 +219,56 @@ class GeohashPickerActivity : OrientationAwareActivity() {
                 val activity by activityMonitor.snapshot.collectAsState()
                 val activityStatus by activityMonitor.status.collectAsState()
 
-                // Pull in the relays nearest wherever the user parks the globe.
-                LaunchedEffect(globeState) {
-                    snapshotFlow {
-                        if (globeState.isInMotion) null
-                        else globeState.centerLat to globeState.centerLon
-                    }.collect { center ->
-                        if (center != null) {
-                            activityMonitor.focusOn(center.first, center.second)
-                        }
-                    }
-                }
+                // Privacy: do NOT call activityMonitor.focusOn(centerLat, centerLon) on camera stop,
+                // so panning the globe or jumping to "My Location" never leaks coordinates to Nostr relays.
 
                 val palette = LocalPaperPalette.current
-                // Soft Paper globe: a white (or lifted charcoal) sphere on the paper, land as a
-                // warm ink wash, coastlines and the selection drawn in ink. Green and orange stay
-                // reserved for live activity markers.
+                // Physical-relief Earth palette: deep oceanic gradient, turquoise coastal shelf,
+                // shaded green/olive terrain, crisp borders and immediately legible cities.
                 val globeColors = remember(palette) {
-                    // A warm grey wash, a clear step darker (lighter at night) than the ocean.
-                    val land = palette.inkMuted.copy(alpha = if (palette.isDark) 0.16f else 0.22f)
-                        .compositeOver(palette.card)
-                    GlobeColors(
-                        accent = palette.ink,
-                        land = land,
-                        coastline = palette.ink.copy(alpha = if (palette.isDark) 0.38f else 0.34f),
-                        border = palette.inkFaint.copy(alpha = if (palette.isDark) 0.45f else 0.55f),
-                        oceanCenter = palette.card,
-                        oceanEdge = palette.paper,
-                        atmosphere = palette.ink,
-                        graticule = palette.ink.copy(alpha = if (palette.isDark) 0.06f else 0.07f),
-                        grid = palette.inkMuted.copy(alpha = 0.65f),
-                        label = palette.inkMuted,
-                        labelHalo = palette.card,
-                        star = palette.inkFaint.copy(alpha = if (palette.isDark) 1f else 0.45f),
-                        shade = if (palette.isDark) Color.Black else palette.shadow,
-                        shadeStrength = if (palette.isDark) 0.85f else 0.28f,
-                        atmosphereStrength = if (palette.isDark) 0.35f else 0.4f
-                    )
+                    if (palette.isDark) {
+                        GlobeColors(
+                            accent = Color(0xFF38BDF8),
+                            land = Color(0xFF2E5945),
+                            landHighlight = Color(0xFF477A57),
+                            landShadow = Color(0xFF1A352A),
+                            coastalShelf = Color(0x55188FA7),
+                            coastline = Color(0xFF7DD3C0),
+                            border = Color(0x66A7F3D0),
+                            oceanCenter = Color(0xFF0E345A),
+                            oceanEdge = Color(0xFF041022),
+                            atmosphere = Color(0xFF38BDF8),
+                            graticule = Color(0xFF93C5FD).copy(alpha = 0.09f),
+                            grid = Color(0xFF7DD3FC).copy(alpha = 0.65f),
+                            label = Color(0xFFF1F5F9),
+                            labelHalo = Color(0xFF061325),
+                            star = Color(0xFFCBD5E1).copy(alpha = 0.85f),
+                            shade = Color(0xFF020612),
+                            shadeStrength = 0.72f,
+                            atmosphereStrength = 0.75f
+                        )
+                    } else {
+                        GlobeColors(
+                            accent = Color(0xFF0284C7),
+                            land = Color(0xFF8BB88B),
+                            landHighlight = Color(0xFFB5CF97),
+                            landShadow = Color(0xFF669170),
+                            coastalShelf = Color(0x664CC9F0),
+                            coastline = Color(0xFF2D6A4F),
+                            border = Color(0x883B5E4A),
+                            oceanCenter = Color(0xFF6BB6E8),
+                            oceanEdge = Color(0xFF3B82C4),
+                            atmosphere = Color(0xFF38BDF8),
+                            graticule = Color(0xFF0F172A).copy(alpha = 0.08f),
+                            grid = Color(0xFF0369A1).copy(alpha = 0.65f),
+                            label = Color(0xFF0F172A),
+                            labelHalo = Color(0xFFF8FAFC),
+                            star = palette.inkFaint.copy(alpha = 0.35f),
+                            shade = Color(0xFF0F172A),
+                            shadeStrength = 0.22f,
+                            atmosphereStrength = 0.55f
+                        )
+                    }
                 }
                 val activityColors = remember(palette) {
                     GlobeActivityColors(
@@ -270,11 +294,99 @@ class GeohashPickerActivity : OrientationAwareActivity() {
 
                 val entry = remember { GeohashEntry() }
                 val focusManager = LocalFocusManager.current
+                var placeQuery by remember { mutableStateOf("") }
+                var showGeohashHelp by remember { mutableStateOf(false) }
+                val searchMatches = remember(placeQuery, cities) {
+                    OfflinePlaceIndex.search(placeQuery, cities, limit = 6)
+                }
 
                 /** For every move of the map that does not come from the text field. */
                 fun leaveField() {
                     entry.followMap()
                     focusManager.clearFocus()
+                }
+
+                fun flyToPlace(place: OfflinePlace) {
+                    placeQuery = ""
+                    cluster = null
+                    leaveField()
+                    val zoom = GlobeMath.zoomForPrecision(
+                        place.precision,
+                        globeState.baseRadiusPx,
+                        globeState.screenMinPx
+                    )
+                    globeState.animateTo(place.lat, place.lon, zoom, place.precision, durationMs = 750)
+                }
+
+                @SuppressLint("MissingPermission")
+                fun flyToMyLocationPrivately() {
+                    leaveField()
+                    cluster = null
+                    val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+                    val providers = listOf(
+                        LocationManager.GPS_PROVIDER,
+                        LocationManager.PASSIVE_PROVIDER,
+                        LocationManager.NETWORK_PROVIDER
+                    )
+                    var bestLoc: android.location.Location? = null
+                    if (lm != null) {
+                        for (p in providers) {
+                            val loc = runCatching { lm.getLastKnownLocation(p) }.getOrNull() ?: continue
+                            if (bestLoc == null || loc.time > bestLoc.time) {
+                                bestLoc = loc
+                            }
+                        }
+                    }
+                    val targetCoords: Pair<Double, Double>? = if (bestLoc != null) {
+                        // Coarsen locally to precision 5 (~5 km) so exact GPS is never exposed.
+                        val coarseGh = Geohash.encode(bestLoc.latitude, bestLoc.longitude, 5)
+                        Geohash.decodeToCenter(coarseGh)
+                    } else {
+                        val existingChannels = LocationChannelManager.getInstance(context.applicationContext)
+                            .availableChannels.value
+                        val ch = existingChannels?.firstOrNull { it.geohash.length == 5 }
+                            ?: existingChannels?.maxByOrNull { it.geohash.length }
+                        ch?.let { runCatching { Geohash.decodeToCenter(it.geohash) }.getOrNull() }
+                    }
+
+                    if (targetCoords != null) {
+                        val zoom = GlobeMath.zoomForPrecision(5, globeState.baseRadiusPx, globeState.screenMinPx)
+                        globeState.animateTo(targetCoords.first, targetCoords.second, zoom, 5, durationMs = 750)
+                    } else {
+                        Toast.makeText(
+                            context,
+                            "Включи геолокацию на телефоне или найди свой город через поиск",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+
+                val locationPermLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.RequestPermission()
+                ) { granted ->
+                    if (granted) {
+                        flyToMyLocationPrivately()
+                    } else {
+                        Toast.makeText(
+                            context,
+                            "Нет доступа к геолокации — используй офлайн-поиск города",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+
+                fun onMyLocationClick() {
+                    val hasCoarse = ContextCompat.checkSelfPermission(
+                        context, Manifest.permission.ACCESS_COARSE_LOCATION
+                    ) == PackageManager.PERMISSION_GRANTED
+                    val hasFine = ContextCompat.checkSelfPermission(
+                        context, Manifest.permission.ACCESS_FINE_LOCATION
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (hasCoarse || hasFine) {
+                        flyToMyLocationPrivately()
+                    } else {
+                        locationPermLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                    }
                 }
 
                 LaunchedEffect(globeState) {
@@ -350,21 +462,31 @@ class GeohashPickerActivity : OrientationAwareActivity() {
 
                     PickerChrome(
                         topBar = {
-                            PickerTopBar(
-                                status = activityStatus,
-                                snapshot = activity,
-                                onClose = { finish() },
+                            Column(
                                 modifier = Modifier
                                     .windowInsetsPadding(WindowInsets.pageTop)
-                                    // Its back button centred where every page header centres its own.
                                     .padding(horizontal = 16.dp, vertical = (PageHeaderHeight - ControlSize) / 2)
-                                    .onGloballyPositioned { chromeBounds["top"] = it.boundsInRoot() }
-                            )
+                                    .onGloballyPositioned { chromeBounds["top"] = it.boundsInRoot() },
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                PickerTopBar(
+                                    status = activityStatus,
+                                    snapshot = activity,
+                                    onClose = { finish() }
+                                )
+                                OfflinePlaceSearchBar(
+                                    query = placeQuery,
+                                    matches = searchMatches,
+                                    onQueryChange = { placeQuery = it },
+                                    onSelectPlace = ::flyToPlace
+                                )
+                            }
                         },
                         zoomRail = {
                             ZoomRail(
                                 precision = globeState.precision,
                                 canZoomOut = globeState.canZoomOut,
+                                onMyLocation = ::onMyLocationClick,
                                 onZoomIn = {
                                     leaveField()
                                     globeState.animatePrecision(globeState.precision + 1)
@@ -428,7 +550,8 @@ class GeohashPickerActivity : OrientationAwareActivity() {
                                             colors = activityColors,
                                             onTeleport = ::join,
                                             onTyped = ::showOnMap,
-                                            onPick = ::focusChannel
+                                            onPick = ::focusChannel,
+                                            onShowHelp = { showGeohashHelp = true }
                                         )
                                     }
                                 }
@@ -439,6 +562,9 @@ class GeohashPickerActivity : OrientationAwareActivity() {
                             }
                         }
                     )
+                    if (showGeohashHelp) {
+                        GeohashHelpDialog(onDismiss = { showGeohashHelp = false })
+                    }
                 }
             }
         }
@@ -624,9 +750,128 @@ private fun StatValue(
 }
 
 @Composable
+private fun OfflinePlaceSearchBar(
+    query: String,
+    matches: List<OfflinePlace>,
+    onQueryChange: (String) -> Unit,
+    onSelectPlace: (OfflinePlace) -> Unit
+) {
+    val palette = LocalPaperPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .widthIn(max = 520.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        ChromeSurface(shape = PaperShapes.Pill) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 42.dp)
+                    .padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    PaperIcons.Search,
+                    contentDescription = null,
+                    tint = palette.inkFaint,
+                    modifier = Modifier.size(17.dp)
+                )
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = palette.ink),
+                    cursorBrush = SolidColor(palette.action),
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Words,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Search
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onSearch = { matches.firstOrNull()?.let(onSelectPlace) }
+                    ),
+                    decorationBox = { field ->
+                        Box(Modifier.weight(1f)) {
+                            if (query.isEmpty()) {
+                                Text(
+                                    text = "Поиск города или республики (офлайн)…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.inkFaint,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            field()
+                        }
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                if (query.isNotEmpty()) {
+                    IconButton(
+                        onClick = { onQueryChange("") },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            PaperIcons.Close,
+                            contentDescription = "Очистить поиск",
+                            tint = palette.inkMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+        }
+        if (matches.isNotEmpty()) {
+            ChromeSurface(shape = PaperShapes.CardSmall) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    matches.forEachIndexed { idx, place ->
+                        if (idx > 0) PaperDivider(startInset = 14.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectPlace(place) }
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = place.name,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = place.region,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.inkMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                PaperIcons.ArrowRight,
+                                contentDescription = null,
+                                tint = palette.inkFaint,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ZoomRail(
     precision: Int,
     canZoomOut: Boolean,
+    onMyLocation: () -> Unit,
     onZoomIn: () -> Unit,
     onZoomOut: () -> Unit,
     onWholeGlobe: () -> Unit,
@@ -638,6 +883,13 @@ private fun ZoomRail(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        PaperIconButton(
+            icon = PaperIcons.LocateFixed,
+            contentDescription = "Моё местоположение",
+            onClick = onMyLocation,
+            size = ControlSize,
+            iconSize = 20.dp
+        )
         PaperIconButton(
             icon = PaperIcons.Globe,
             contentDescription = stringResource(R.string.cd_show_whole_globe),
@@ -772,7 +1024,8 @@ private fun SelectionSummary(
     /** Shows a typed place on the map. */
     onTyped: (String) -> Unit,
     /** Goes to a place that was tapped. */
-    onPick: (String) -> Unit
+    onPick: (String) -> Unit,
+    onShowHelp: () -> Unit
 ) {
     val palette = LocalPaperPalette.current
     val focusManager = LocalFocusManager.current
@@ -795,7 +1048,21 @@ private fun SelectionSummary(
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                MonoLabel(text = "${levelName(level)} · $coverage")
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    MonoLabel(text = "${levelName(level)} · $coverage")
+                    PaperIconButton(
+                        icon = PaperIcons.Info,
+                        contentDescription = "Что значат уровни и код",
+                        onClick = onShowHelp,
+                        size = 24.dp,
+                        iconSize = 14.dp,
+                        elevated = false,
+                        container = palette.sunken
+                    )
+                }
                 if (channel != null) {
                     ChannelActivityLine(channel, colors, Modifier.padding(top = 4.dp))
                 } else {

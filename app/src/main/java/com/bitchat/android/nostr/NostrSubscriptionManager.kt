@@ -64,7 +64,7 @@ class NostrSubscriptionManager(
             filter,
             id,
             handler,
-            includeDefaults = false,
+            includeDefaults = true,
             nRelays = 5,
             owner = owner,
             liveLocationToken = liveLocationToken
@@ -87,7 +87,7 @@ class NostrSubscriptionManager(
             filter,
             id,
             handler,
-            includeDefaults = false,
+            includeDefaults = true,
             nRelays = 5,
             owner = owner,
             liveLocationToken = liveLocationToken

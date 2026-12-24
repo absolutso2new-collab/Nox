@@ -141,7 +141,7 @@
         <service
             android:name=".service.MeshForegroundService"
             android:exported="false"
-            android:foregroundServiceType="connectedDevice|dataSync|location"
+            android:foregroundServiceType="connectedDevice|location"
             tools:ignore="DataExtractionRules">
         </service>
 

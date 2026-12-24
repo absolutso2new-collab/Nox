@@ -78,13 +78,13 @@ fun VoiceNotePlayer(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        val controlsEnabled = !isError && progressOverride == null
+        val controlsEnabled = progressOverride == null
         val playLabel = stringResource(if (isPlaying) R.string.cd_pause_voice else R.string.cd_play_voice)
         Box(
             modifier = Modifier
                 .size(38.dp)
                 .clip(CircleShape)
-                .background(buttonFill.copy(alpha = if (isError || progressOverride != null) 0.35f else 1f))
+                .background(buttonFill.copy(alpha = if (progressOverride != null) 0.35f else if (isError) 0.65f else 1f))
                 .combinedClickable(
                     enabled = controlsEnabled,
                     role = Role.Button,
@@ -111,7 +111,7 @@ fun VoiceNotePlayer(
             sendProgress = progressOverride,
             playbackProgress = if (progressOverride == null) progress else null,
             sendingColor = progressColor ?: paper?.content ?: palette.action,
-            onSeek = if (progressOverride == null) { pos -> VoicePlaybackController.seekTo(path, pos) } else null,
+            onSeek = if (progressOverride == null && !isError) { pos -> VoicePlaybackController.seekTo(path, pos) } else null,
             onLongPress = onLongPress
         )
         val shownMs = if (isPlaying || progress in 0.001f..0.999f) {

@@ -10,9 +10,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.Modifier
@@ -79,18 +81,22 @@ fun WaveformPreview(
         mutableStateListOf<Float>().apply { cached?.let { addAll(it.atMost120().toList()) } }
     }
     val progress = (sendProgress ?: playbackProgress)?.coerceIn(0f, 1f) ?: 0f
-    LaunchedEffect(cached) {
+    val mainScope = rememberCoroutineScope()
+    LaunchedEffect(path, cached) {
         if (cached != null) {
             val normalized = cached.atMost120().toList()
             if (stateSamples.toList() != normalized) {
                 stateSamples.clear(); stateSamples.addAll(normalized)
             }
         } else {
-            AudioWaveformExtractor.extractAsync(path, sampleCount = 120) { arr ->
+            val targetPath = path
+            AudioWaveformExtractor.extractAsync(targetPath, sampleCount = 120) { arr ->
                 if (arr != null) {
-                    VoiceWaveformCache.put(path, arr)
-                    stateSamples.clear(); stateSamples.addAll(arr.toList())
-                    onLoaded?.invoke(arr)
+                    VoiceWaveformCache.put(targetPath, arr)
+                    mainScope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                        stateSamples.clear(); stateSamples.addAll(arr.toList())
+                        onLoaded?.invoke(arr)
+                    }
                 }
             }
         }

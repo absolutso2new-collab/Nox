@@ -71,7 +71,10 @@ data class GlobeColors(
     val star: Color,
     val shade: Color = Color.Black,
     val shadeStrength: Float = 1f,
-    val atmosphereStrength: Float = 1f
+    val atmosphereStrength: Float = 1f,
+    val landHighlight: Color = land,
+    val landShadow: Color = land,
+    val coastalShelf: Color = Color.Transparent
 )
 
 private class Star(val x: Float, val y: Float, val radius: Float, val alpha: Float)
@@ -89,6 +92,8 @@ private class GlobeShading {
     lateinit var atmosphere: Brush
         private set
     lateinit var ocean: Brush
+        private set
+    lateinit var landRelief: Brush
         private set
     lateinit var limb: Brush
         private set
@@ -115,6 +120,13 @@ private class GlobeShading {
             1f to colors.oceanEdge,
             center = Offset(cx - r * 0.32f, cy - r * 0.38f),
             radius = r * 1.5f
+        )
+        landRelief = Brush.radialGradient(
+            0f to colors.landHighlight,
+            0.52f to colors.land,
+            1f to colors.landShadow,
+            center = Offset(cx - r * 0.30f, cy - r * 0.34f),
+            radius = r * 1.38f
         )
         val shade = colors.shade
         val strength = colors.shadeStrength
@@ -399,7 +411,9 @@ fun GlobeView(
                     centerLon = cLon,
                     fill = colors.land,
                     coastline = colors.coastline,
-                    coastlineWidth = COASTLINE_WIDTH_PX
+                    coastlineWidth = COASTLINE_WIDTH_PX,
+                    landBrush = shading.landRelief,
+                    shelfColor = colors.coastalShelf
                 )
                 drawBorders(borders, projector, cx, cy, r, colors.border, BORDER_WIDTH_PX)
             }
@@ -601,7 +615,7 @@ private fun DrawScope.drawCities(
         else -> 10
     }
     // Every dot first, so that a name keeps clear of its neighbours' dots too.
-    val named = zoom >= 2.5f
+    val named = zoom >= 1.25f
     val dots = IntArray(if (named) cities.size else 0)
     for ((index, city) in cities.withIndex()) {
         if (city.rank > maxRank) continue

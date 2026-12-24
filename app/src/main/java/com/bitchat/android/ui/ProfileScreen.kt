@@ -10,7 +10,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,17 +23,21 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
@@ -66,8 +72,13 @@ fun ProfileScreen(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalPaperPalette.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val nickname by viewModel.nickname.collectAsStateWithLifecycle()
     val qrString = rememberMyQrString(viewModel, nickname)
+    val myNpub = remember { viewModel.getCurrentNpub().orEmpty() }
+    var showAddFriendDialog by remember { mutableStateOf(false) }
+    var addFriendError by remember { mutableStateOf<String?>(null) }
 
     BitchatScreenContainer(modifier = modifier, extendsBehindNavigationBar = true) {
         val scrollState = rememberScrollState()
@@ -105,8 +116,53 @@ fun ProfileScreen(
                     )
                 }
 
+                if (myNpub.isNotBlank()) {
+                    Spacer(Modifier.height(12.dp))
+                    val shortCode = if (myNpub.length > 22) {
+                        "${myNpub.take(12)}…${myNpub.takeLast(8)}"
+                    } else myNpub
+                    PaperCard(modifier = Modifier.fillMaxWidth()) {
+                        PaperRow(
+                            title = "Твой код Nox (для других городов)",
+                            subtitle = shortCode,
+                            leading = { PaperRowIcon(icon = PaperIcons.Copy) },
+                            onClick = {
+                                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                cm?.setPrimaryClip(android.content.ClipData.newPlainText("Nox ID", myNpub))
+                                android.widget.Toast.makeText(context, "Код Nox скопирован", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                        PaperDivider(startInset = PaperRowIconInset)
+                        PaperRow(
+                            title = "Поделиться кодом Nox",
+                            leading = { PaperRowIcon(icon = PaperIcons.Share) },
+                            trailing = { RowChevron() },
+                            onClick = {
+                                val sendIntent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(android.content.Intent.EXTRA_TEXT, myNpub)
+                                }
+                                runCatching {
+                                    context.startActivity(android.content.Intent.createChooser(sendIntent, "Поделиться кодом Nox"))
+                                }
+                            }
+                        )
+                    }
+                }
+
                 Spacer(Modifier.height(PaperSpacing.Group))
                 PaperCard(modifier = Modifier.fillMaxWidth()) {
+                    PaperRow(
+                        title = "Написать другу по коду (npub)",
+                        subtitle = "Работает между разными городами",
+                        leading = { PaperRowIcon(icon = PaperIcons.UserPlus) },
+                        trailing = { RowChevron() },
+                        onClick = {
+                            addFriendError = null
+                            showAddFriendDialog = true
+                        }
+                    )
+                    PaperDivider(startInset = PaperRowIconInset)
                     PaperRow(
                         title = stringResource(R.string.verify_scan_someone),
                         leading = { PaperRowIcon(icon = PaperIcons.ScanQrCode) },
@@ -124,6 +180,79 @@ fun ProfileScreen(
             }
         }
     }
+
+    if (showAddFriendDialog) {
+        AddFriendByCodeDialog(
+            errorMessage = addFriendError,
+            onDismiss = { showAddFriendDialog = false },
+            onSubmit = { rawCode ->
+                scope.launch {
+                    val res = viewModel.startAccountNostrChat(rawCode)
+                    if (res.isSuccess) {
+                        showAddFriendDialog = false
+                        onDismiss()
+                    } else {
+                        addFriendError = res.exceptionOrNull()?.message ?: "Неверный код"
+                    }
+                }
+            }
+        )
+    }
+}
+
+@Composable
+internal fun AddFriendByCodeDialog(
+    errorMessage: String?,
+    onDismiss: () -> Unit,
+    onSubmit: (String) -> Unit
+) {
+    val palette = LocalPaperPalette.current
+    var code by rememberSaveable { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.card,
+        titleContentColor = palette.ink,
+        textContentColor = palette.inkMuted,
+        title = { Text("Написать другу по коду") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Попроси друга открыть Профиль → «Твой код Nox» и прислать код (npub1…). Переписка, фото и голосовые шифруются сквозным шифрованием между любыми городами.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.inkMuted
+                )
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = { code = it },
+                    placeholder = { Text("npub1…") },
+                    singleLine = true,
+                    shape = PaperShapes.CardSmall,
+                    colors = paperTextFieldColors(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (!errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.accentRed
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onSubmit(code) },
+                enabled = code.trim().isNotEmpty()
+            ) {
+                Text("Открыть чат", color = palette.action)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Отмена", color = palette.inkMuted)
+            }
+        }
+    )
 }
 
 /**

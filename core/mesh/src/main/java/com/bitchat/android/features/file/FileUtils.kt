@@ -147,11 +147,19 @@ object FileUtils {
             "gif" -> "image/gif"
             "bmp" -> "image/bmp"
             "webp" -> "image/webp"
+            "heic" -> "image/heic"
+            "heif" -> "image/heif"
             "svg" -> "image/svg+xml"
             "mp3" -> "audio/mpeg"
             "wav" -> "audio/wav"
-            "m4a" -> "audio/mp4"
-            "mp4" -> "video/mp4"
+            "m4a", "aac" -> "audio/mp4"
+            "ogg", "opus" -> "audio/ogg"
+            "flac" -> "audio/flac"
+            "mp4", "m4v" -> "video/mp4"
+            "mkv" -> "video/x-matroska"
+            "webm" -> "video/webm"
+            "3gp" -> "video/3gpp"
+            "mpeg", "mpg" -> "video/mpeg"
             "avi" -> "video/x-msvideo"
             "mov" -> "video/quicktime"
             "zip" -> "application/zip"
@@ -206,6 +214,17 @@ object FileUtils {
             "image/jpeg", "image/jpg" -> ".jpg"
             "image/png" -> ".png"
             "image/webp" -> ".webp"
+            "image/heic" -> ".heic"
+            "image/heif" -> ".heif"
+            "video/mp4" -> ".mp4"
+            "video/x-matroska" -> ".mkv"
+            "video/webm" -> ".webm"
+            "video/quicktime" -> ".mov"
+            "video/3gpp" -> ".3gp"
+            "audio/mp4", "audio/aac", "audio/x-m4a" -> ".m4a"
+            "audio/mpeg" -> ".mp3"
+            "audio/ogg", "audio/opus" -> ".ogg"
+            "audio/wav" -> ".wav"
             "application/pdf" -> ".pdf"
             "text/plain" -> ".txt"
             else -> if (isImage) ".jpg" else ".bin"
@@ -235,29 +254,13 @@ object FileUtils {
             out.outputStream().use { it.write(file.content) }
             out.absolutePath
         } catch (_: Exception) {
-            // Fallback to cache dir with uniqueness
-            try {
-                var fallback = safeName
-                var idx2 = 1
-                while (java.io.File(context.cacheDir, fallback).exists() && idx2 < 1000) {
-                    val dot = fallback.lastIndexOf('.')
-                    fallback = if (dot > 0) {
-                        val b = fallback.substring(0, dot)
-                        val e = fallback.substring(dot)
-                        "$b ($idx2)$e"
-                    } else {
-                        "$fallback ($idx2)"
-                    }
-                    idx2++
-                }
-                val out = java.io.File(context.cacheDir, fallback)
-                out.outputStream().use { it.write(file.content) }
-                out.absolutePath
-            } catch (_: Exception) {
-                val tmp = java.io.File.createTempFile(if (isImage) "img_" else "file_", if (isImage) ".jpg" else ".bin")
-                tmp.writeBytes(file.content)
-                tmp.absolutePath
-            }
+            val fallbackDir = java.io.File(context.cacheDir, subdir).apply { mkdirs() }
+            val fallbackFile = java.io.File(
+                fallbackDir,
+                "${if (isImage) "img_" else "file_"}${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(6)}$ext"
+            )
+            fallbackFile.outputStream().use { it.write(file.content) }
+            fallbackFile.absolutePath
         }
     }
 
@@ -309,7 +312,9 @@ object FileUtils {
             val cacheDir = context.cacheDir
             val cacheDirsToClear = listOf(
                 "files/incoming",
-                "images/incoming"
+                "images/incoming",
+                "camera_tmp",
+                "apk_share"
             )
             
             cacheDirsToClear.forEach { subDir ->
@@ -324,12 +329,12 @@ object FileUtils {
                 }
             }
             
-            // Also clear entire cache dir as a catch-all
-            if (context.cacheDir.deleteRecursively()) {
-                Log.d(TAG, "Cleared entire cache directory")
-            } else {
-                Log.e(TAG, "Failed to clear entire cache directory")
-                cleared = false
+            // Clear children of cacheDir instead of deleting root cacheDir itself (Android forbids deleting root cacheDir)
+            cacheDir.listFiles()?.forEach { child ->
+                if (!child.deleteRecursively()) {
+                    Log.e(TAG, "Failed to clear cache entry: ${child.name}")
+                    cleared = false
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to clear media files", e)

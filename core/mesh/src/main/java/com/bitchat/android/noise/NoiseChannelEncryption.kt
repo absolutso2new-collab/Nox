@@ -40,7 +40,7 @@ class NoiseChannelEncryption {
     fun setChannelPassword(password: String, channel: String) {
         try {
             if (password.isEmpty()) {
-                Log.w(TAG, "Empty password provided for channel $channel")
+                Log.w(TAG, "Empty password provided for channel")
                 return
             }
             
@@ -53,7 +53,7 @@ class NoiseChannelEncryption {
             
             Log.d(TAG, "Set password for channel $channel")
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to set password for channel $channel: ${e.message}")
+            Log.e(TAG, "Failed to set password for channel: ${e.message}")
         }
     }
     

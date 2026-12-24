@@ -213,7 +213,7 @@ class GeohashSession @Inject constructor(
                 nostrRelayManager.sendEventToGeohash(
                     event,
                     channel.geohash,
-                    includeDefaults = false,
+                    includeDefaults = true,
                     nRelays = 5,
                     liveLocationToken = liveLocationToken
                 )

@@ -110,11 +110,15 @@ class PanicClear internal constructor(
         markSavedScreensStale = { PanicMarker.markSavedScreensStale(application) },
         disableLocationAndConsent = {
             runCatching { locationChannelManager.get().disableLocationServices() }
+            runCatching { com.bitchat.android.geohash.GeohashBookmarksStore.getInstance(application).clearAll() }
             runCatching { groupRuntime.suspendForPanic() }
             runCatching { bridgeRuntime.suspendForPanic() }
             runCatching { mediaSendingManager.clearPendingPrivateMediaConsent() }
             runCatching { remoteMediaService.cancelAll() }
             runCatching { liveVoiceManager.reset() }
+            runCatching { com.bitchat.android.ui.media.VoicePlaybackController.clearAllForPanic() }
+            runCatching { com.bitchat.android.features.media.ImageUtils.clearChatThumbnailCache() }
+            runCatching { com.bitchat.android.features.voice.VoiceWaveformCache.clear() }
         },
         releaseRelays = {
             runCatching { geohashSession.panicReleaseRelays() }

@@ -28,10 +28,12 @@ import com.bitchat.android.features.voice.VoiceRecorder
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.PermissionStatus
 import com.google.accompanist.permissions.rememberPermissionState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 
@@ -92,7 +94,8 @@ fun VoiceRecordButton(
      * Invoked whenever a recording ends without producing a file — permission denied, recorder
      * failure, the button being torn down mid-capture, or a deliberate slide-to-cancel.
      */
-    onCancel: () -> Unit = {}
+    onCancel: () -> Unit = {},
+    ioDispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -139,11 +142,16 @@ fun VoiceRecordButton(
             ampJob = null
             if (isCapturing) {
                 isCapturing = false
-                runCatching { recorder?.stop(canceled = true) }
+                val recToStop = recorder
                 recorder = null
                 recordedFilePath = null
                 latestOnTrackFinger.value(null)
                 latestOnCancel.value()
+                if (recToStop != null) {
+                    kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+                        runCatching { recToStop.stop(canceled = true) }
+                    }
+                }
             }
         }
     }
@@ -209,49 +217,82 @@ fun VoiceRecordButton(
                     }
                     if (releasedEarly != null) return@awaitEachGesture
 
+                    com.bitchat.android.ui.media.VoicePlaybackController.pause()
                     val rec = latestRecorderFactory.value?.invoke() ?: VoiceRecorder(context)
-                    val startedFile = rec.start()
-                    if (startedFile == null) {
-                        // Recorder refused to start; make sure the caller does not sit in a
-                        // recording state that never began.
-                        runCatching { rec.stop(canceled = true) }
-                        latestOnCancel.value()
-                        return@awaitEachGesture
-                    }
-
-                    recorder = rec
-                    recordedFilePath = startedFile.absolutePath
-                    recordingStart = System.currentTimeMillis()
+                    var gestureReleased = false
+                    var gestureCanceled = false
                     isCapturing = true
+                    recorder = rec
+                    recordingStart = System.currentTimeMillis()
                     latestOnStart.value(rec.isLive)
                     buzz()
-
-                    ampJob?.cancel()
-                    ampJob = scope.launch {
-                        while (isActive && isCapturing) {
-                            val amp = recorder?.pollAmplitude() ?: 0
-                            val elapsed =
-                                (System.currentTimeMillis() - recordingStart).coerceAtLeast(0L)
-                            latestOnAmplitude.value(amp, elapsed)
-
-                            if (elapsed >= MaxRecordingMs && isCapturing) {
-                                val file = recorder?.stop()
-                                isCapturing = false
-                                recorder = null
-                                val path = file?.absolutePath ?: recordedFilePath?.takeIf { File(it).isFile }
-                                recordedFilePath = null
-                                latestOnTrackFinger.value(null)
-                                buzz()
-                                // Always report the outcome, even when the file is unusable,
-                                // or the caller stays stuck showing the waveform.
-                                if (!path.isNullOrBlank()) {
-                                    latestOnFinish.value(path)
-                                } else {
-                                    latestOnCancel.value()
+                    val startJob = scope.launch(ioDispatcher) {
+                        val startedFile = runCatching { rec.start() }.getOrNull()
+                        if (startedFile == null) {
+                            runCatching { rec.stop(canceled = true) }
+                            withContext(Dispatchers.Main.immediate) {
+                                if (recorder === rec) {
+                                    isCapturing = false
+                                    recorder = null
+                                    recordedFilePath = null
                                 }
-                                break
+                                latestOnCancel.value()
                             }
-                            delay(80)
+                            return@launch
+                        }
+                        if (gestureReleased) {
+                            val file = runCatching { rec.stop(canceled = gestureCanceled) }.getOrNull()
+                            val path = file?.absolutePath ?: startedFile.absolutePath.takeIf { File(it).isFile }
+                            if (gestureCanceled) {
+                                path?.let { runCatching { File(it).delete() } }
+                            }
+                            withContext(Dispatchers.Main.immediate) {
+                                if (recorder === rec) {
+                                    isCapturing = false
+                                    recorder = null
+                                    recordedFilePath = null
+                                }
+                                if (gestureCanceled || path.isNullOrBlank()) {
+                                    latestOnCancel.value()
+                                } else {
+                                    buzz()
+                                    latestOnFinish.value(path)
+                                }
+                            }
+                            return@launch
+                        }
+                        withContext(Dispatchers.Main.immediate) {
+                            recordedFilePath = startedFile.absolutePath
+                            recordingStart = System.currentTimeMillis()
+                            ampJob?.cancel()
+                            ampJob = scope.launch {
+                                while (isActive && isCapturing && recorder === rec) {
+                                    val amp = withContext(ioDispatcher) { rec.pollAmplitude() }
+                                    val elapsed =
+                                        (System.currentTimeMillis() - recordingStart).coerceAtLeast(0L)
+                                    latestOnAmplitude.value(amp, elapsed)
+
+                                    if (elapsed >= MaxRecordingMs && isCapturing && recorder === rec) {
+                                        isCapturing = false
+                                        recorder = null
+                                        val fallbackPath = recordedFilePath
+                                        recordedFilePath = null
+                                        latestOnTrackFinger.value(null)
+                                        val path = withContext(ioDispatcher) {
+                                            val file = runCatching { rec.stop() }.getOrNull()
+                                            file?.absolutePath ?: fallbackPath?.takeIf { File(it).isFile }
+                                        }
+                                        buzz()
+                                        if (!path.isNullOrBlank()) {
+                                            latestOnFinish.value(path)
+                                        } else {
+                                            latestOnCancel.value()
+                                        }
+                                        break
+                                    }
+                                    delay(80)
+                                }
+                            }
                         }
                     }
 
@@ -272,29 +313,45 @@ fun VoiceRecordButton(
                     // The verdict is computed from the final pointer coordinate directly —
                     // reading recomposed state here could be one frame stale.
                     val cancel = finalPos?.let { latestShouldCancel.value(it) } == true
+                    gestureCanceled = cancel
                     latestOnTrackFinger.value(null)
                     if (isCapturing && !cancel) {
                         withTimeoutOrNull(ReleaseTailMs) { awaitPointerEvent() }
                     }
-                    if (isCapturing) {
-                        val file = recorder?.stop(canceled = cancel)
+                    gestureReleased = true
+                    if (isCapturing && recorder === rec) {
+                        val recToStop = rec
                         isCapturing = false
                         recorder = null
-                        val path = file?.absolutePath ?: recordedFilePath?.takeIf { File(it).isFile }
+                        val fallbackPath = recordedFilePath
                         recordedFilePath = null
-                        if (cancel) {
-                            path?.let { runCatching { File(it).delete() } }
-                            try {
-                                view.performHapticFeedback(HapticFeedbackConstants.REJECT)
-                            } catch (_: Exception) {
-                            }
-                            latestOnCancel.value()
-                        } else {
-                            buzz()
-                            if (!path.isNullOrBlank()) {
-                                latestOnFinish.value(path)
-                            } else {
-                                latestOnCancel.value()
+                        ampJob?.cancel()
+                        ampJob = null
+                        scope.launch(ioDispatcher) {
+                            startJob.join()
+                            val path = runCatching {
+                                val file = recToStop.stop(canceled = cancel)
+                                val resolved = file?.absolutePath ?: fallbackPath?.takeIf { File(it).isFile }
+                                if (cancel) {
+                                    resolved?.let { runCatching { File(it).delete() } }
+                                }
+                                resolved
+                            }.getOrNull()
+                            withContext(Dispatchers.Main.immediate) {
+                                if (cancel) {
+                                    try {
+                                        view.performHapticFeedback(HapticFeedbackConstants.REJECT)
+                                    } catch (_: Exception) {
+                                    }
+                                    latestOnCancel.value()
+                                } else {
+                                    buzz()
+                                    if (!path.isNullOrBlank()) {
+                                        latestOnFinish.value(path)
+                                    } else {
+                                        latestOnCancel.value()
+                                    }
+                                }
                             }
                         }
                     }
