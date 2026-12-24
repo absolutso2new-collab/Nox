@@ -5,6 +5,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import com.bitchat.android.geohash.Geohash
@@ -43,6 +44,16 @@ internal class GlobeRenderer {
     private val neighborStrokePath = SegmentPath()
     private val selectedStrokePath = SegmentPath()
 
+    private val graticuleStroke = Stroke(width = 1f)
+    private val neighborStroke = Stroke(width = 1.6f)
+    private val selectedGlowStroke = Stroke(width = 7f)
+    private val selectedStroke = Stroke(width = 3.2f)
+    private var cachedCoastWidth = -1f
+    private var cachedCoastStroke = Stroke(width = 1.4f)
+    private var cachedShelfStroke = Stroke(width = 4.2f, join = StrokeJoin.Bevel)
+    private var cachedBorderWidth = -1f
+    private var cachedBorderStroke = Stroke(width = 0.8f)
+
     /**
      * Skia's edge rasterizer loses precision with path coordinates beyond ~32767px, which
      * happens at high globe zoom, so all geometry is clipped to an expanded viewport first.
@@ -52,26 +63,28 @@ internal class GlobeRenderer {
     }
 
     fun DrawScope.drawGraticule(
-        projector: GlobeMath.PreciseProjector,
+        projector: GlobeMath.PreparedProjector,
         cx: Float,
         cy: Float,
         r: Float,
-        color: Color
+        color: Color,
+        zoom: Float = 1f
     ) {
+        if (zoom > 12f) return
         graticulePath.reset()
-        for (line in GRATICULE) {
-            val n = line.size / 2
+        for (terms in GRATICULE_TERMS) {
+            val n = terms.size / 4
             ensureProjected(n)
             var anyFront = false
             for (i in 0 until n) {
-                projector.project(line[i * 2], line[i * 2 + 1], projected, i * 3)
+                projector.project(terms, i * 4, projected, i * 3)
                 if (projected[i * 3 + 2] > FRONT_COS) anyFront = true
             }
             if (anyFront) {
                 graticulePath.addProjectedLine(projected, n, closed = false, cx, cy, r, clip)
             }
         }
-        drawPath(graticulePath.path, color, style = Stroke(width = 1f))
+        drawPath(graticulePath.path, color, style = graticuleStroke)
     }
 
     fun DrawScope.drawLand(
@@ -86,14 +99,28 @@ internal class GlobeRenderer {
         coastline: Color,
         coastlineWidth: Float,
         landBrush: Brush? = null,
-        shelfColor: Color? = null
+        shelfColor: Color? = null,
+        isInMotion: Boolean = false
     ) {
         landPath.rewind()
         coastPath.reset()
         probes.invalidate()
+        val cLatRad = Math.toRadians(centerLat)
+        val cLonRad = Math.toRadians(centerLon)
+        val viewZ = sin(cLatRad).toFloat()
+        val cosCLat = cos(cLatRad)
+        val viewX = (cosCLat * cos(cLonRad)).toFloat()
+        val viewY = (cosCLat * sin(cLonRad)).toFloat()
+        val maxScreen = maxOf(size.width, size.height)
+
         for (ring in land) {
             val n = ring.size
             if (n < 3) continue
+            // O(1) spherical cap back-hemisphere cull skips ~50% of landmass rings without projecting
+            if (ring.sinCapRadius < 1.0f) {
+                val capDot = ring.capX * viewX + ring.capY * viewY + ring.capZ * viewZ
+                if (capDot < -ring.sinCapRadius) continue
+            }
             ensureProjected(n)
             var anyFront = false
             var anyBack = false
@@ -106,9 +133,8 @@ internal class GlobeRenderer {
             if (!anyFront) continue
 
             buildFillPolygon(projected, n, cx, cy, r, polygon)
-            // Fills of every landmass go into one path wound the same way, so they union into a
-            // single draw. The rare ring whose horizon closure needs flipping is drawn alone.
-            val invert = anyBack && projectedFillNeedsInversion(
+            // Only huge continental rings (>= 80 vertices) can wrap around the horizon and invert.
+            val invert = anyBack && n >= 80 && projectedFillNeedsInversion(
                 polygon, ring, cx, cy, r, probes.at(centerLat, centerLon)
             )
             val clipped = clipPolygon(polygon, clip, clipBufferA, clipBufferB)
@@ -116,7 +142,11 @@ internal class GlobeRenderer {
                 if (invert) {
                     invertedLandPath.rewind()
                     invertedLandPath.fillType = PathFillType.EvenOdd
-                    invertedLandPath.addOval(Rect(cx - r, cy - r, cx + r, cy + r))
+                    if (r > maxScreen * 2f) {
+                        invertedLandPath.addRect(Rect(clip.left, clip.top, clip.right, clip.bottom))
+                    } else {
+                        invertedLandPath.addOval(Rect(cx - r, cy - r, cx + r, cy + r))
+                    }
                     invertedLandPath.addPolygon(clipped, counterClockwise = null)
                     if (landBrush != null) drawPath(invertedLandPath, landBrush) else drawPath(invertedLandPath, fill)
                 } else {
@@ -125,13 +155,18 @@ internal class GlobeRenderer {
             }
             coastPath.addProjectedLine(projected, n, closed = true, cx, cy, r, clip)
         }
-        // Subtle bathymetric coastal shelf glow around landmasses before land fill.
-        if (shelfColor != null && shelfColor.alpha > 0f) {
-            drawPath(coastPath.path, shelfColor, style = Stroke(width = coastlineWidth * 5.5f))
+        if (cachedCoastWidth != coastlineWidth) {
+            cachedCoastWidth = coastlineWidth
+            cachedCoastStroke = Stroke(width = coastlineWidth)
+            cachedShelfStroke = Stroke(width = coastlineWidth * 3.2f, join = StrokeJoin.Bevel)
+        }
+        // Subtle bathymetric coastal shelf glow when settled (skipped during rapid spin for 120 FPS).
+        if (!isInMotion && shelfColor != null && shelfColor.alpha > 0f) {
+            drawPath(coastPath.path, shelfColor, style = cachedShelfStroke)
         }
         if (landBrush != null) drawPath(landPath, landBrush) else drawPath(landPath, fill)
         // Coastlines go on after every fill, so a continent can never cover an island's outline.
-        drawPath(coastPath.path, coastline, style = Stroke(width = coastlineWidth))
+        drawPath(coastPath.path, coastline, style = cachedCoastStroke)
     }
 
     fun DrawScope.drawBorders(
@@ -140,13 +175,25 @@ internal class GlobeRenderer {
         cx: Float,
         cy: Float,
         r: Float,
+        centerLat: Double,
+        centerLon: Double,
         color: Color,
         width: Float
     ) {
         borderPath.reset()
+        val cLatRad = Math.toRadians(centerLat)
+        val cLonRad = Math.toRadians(centerLon)
+        val viewZ = sin(cLatRad).toFloat()
+        val cosCLat = cos(cLatRad)
+        val viewX = (cosCLat * cos(cLonRad)).toFloat()
+        val viewY = (cosCLat * sin(cLonRad)).toFloat()
         for (line in borders) {
             val n = line.size
             if (n < 2) continue
+            if (line.sinCapRadius < 1.0f) {
+                val capDot = line.capX * viewX + line.capY * viewY + line.capZ * viewZ
+                if (capDot < -line.sinCapRadius) continue
+            }
             ensureProjected(n)
             var anyFront = false
             for (i in 0 until n) {
@@ -155,12 +202,17 @@ internal class GlobeRenderer {
             }
             if (anyFront) borderPath.addProjectedLine(projected, n, closed = false, cx, cy, r, clip)
         }
-        drawPath(borderPath.path, color, style = Stroke(width = width))
+        if (cachedBorderWidth != width) {
+            cachedBorderWidth = width
+            cachedBorderStroke = Stroke(width = width)
+        }
+        drawPath(borderPath.path, color, style = cachedBorderStroke)
     }
 
     /** The selected cell and its neighbors; the selection is drawn last so it stays on top. */
     fun DrawScope.drawGeohashGrid(
         selected: String,
+        neighbors: Set<String>,
         projector: GlobeMath.PreciseProjector,
         cx: Float,
         cy: Float,
@@ -174,17 +226,17 @@ internal class GlobeRenderer {
         selectedStrokePath.reset()
 
         addCell(selected, projector, cx, cy, r, selectedFillPath, selectedStrokePath)
-        for (cell in Geohash.neighborsSamePrecision(selected)) {
+        for (cell in neighbors) {
             if (cell != selected) {
                 addCell(cell, projector, cx, cy, r, neighborFillPath, neighborStrokePath)
             }
         }
 
         drawPath(neighborFillPath, grid.copy(alpha = 0.05f))
-        drawPath(neighborStrokePath.path, grid, style = Stroke(width = 1.6f))
+        drawPath(neighborStrokePath.path, grid, style = neighborStroke)
         drawPath(selectedFillPath, accent.copy(alpha = 0.20f))
-        drawPath(selectedStrokePath.path, accent.copy(alpha = 0.35f), style = Stroke(width = 7f))
-        drawPath(selectedStrokePath.path, accent, style = Stroke(width = 3.2f))
+        drawPath(selectedStrokePath.path, accent.copy(alpha = 0.35f), style = selectedGlowStroke)
+        drawPath(selectedStrokePath.path, accent, style = selectedStroke)
     }
 
     private fun addCell(
@@ -241,15 +293,28 @@ private const val MAX_EDGE_SQUARED = 1.2f
 private const val GRATICULE_SPACING_DEGREES = 15
 private const val GRATICULE_STEP_DEGREES = 4
 
-/** Graticule polylines as flat (lat, lon) degree pairs: parallels to ±75°, then meridians. */
-private val GRATICULE: List<DoubleArray> = buildList {
+/** Graticule polylines as precomputed (sinLat, cosLat, sinLon, cosLon) float tuples. */
+private val GRATICULE_TERMS: List<FloatArray> = buildList {
+    fun buildTerms(latLonPairs: DoubleArray): FloatArray {
+        val count = latLonPairs.size / 2
+        val terms = FloatArray(count * 4)
+        for (i in 0 until count) {
+            val latRad = Math.toRadians(latLonPairs[i * 2])
+            val lonRad = Math.toRadians(latLonPairs[i * 2 + 1])
+            terms[i * 4] = sin(latRad).toFloat()
+            terms[i * 4 + 1] = cos(latRad).toFloat()
+            terms[i * 4 + 2] = sin(lonRad).toFloat()
+            terms[i * 4 + 3] = cos(lonRad).toFloat()
+        }
+        return terms
+    }
     for (lat in -75..75 step GRATICULE_SPACING_DEGREES) {
         val lons = (-180..180 step GRATICULE_STEP_DEGREES).toList()
-        add(DoubleArray(lons.size * 2) { if (it % 2 == 0) lat.toDouble() else lons[it / 2].toDouble() })
+        add(buildTerms(DoubleArray(lons.size * 2) { if (it % 2 == 0) lat.toDouble() else lons[it / 2].toDouble() }))
     }
     for (lon in -180 until 180 step GRATICULE_SPACING_DEGREES) {
         val lats = (-90..90 step GRATICULE_STEP_DEGREES).toList()
-        add(DoubleArray(lats.size * 2) { if (it % 2 == 0) lats[it / 2].toDouble() else lon.toDouble() })
+        add(buildTerms(DoubleArray(lats.size * 2) { if (it % 2 == 0) lats[it / 2].toDouble() else lon.toDouble() }))
     }
 }
 
@@ -505,7 +570,7 @@ private fun addHorizonArc(out: PointBuffer, from: Float, to: Float, cx: Float, c
     var d = to - from
     while (d > PI_F) d -= TWO_PI
     while (d < -PI_F) d += TWO_PI
-    val steps = (abs(d) / 0.04f).toInt().coerceIn(1, 64)
+    val steps = (abs(d) / 0.10f).toInt().coerceIn(1, 32)
     for (s in 1 until steps) {
         val a = from + d * s / steps
         out.add(cx + cos(a) * r, cy + sin(a) * r)
@@ -709,18 +774,20 @@ internal fun ringContainsLocation(
     latitude: Double,
     longitude: Double
 ): Boolean {
-    if (ring.size < 3) return false
+    if (ring.size < 3 || latitude > ring.maxLat) return false
     var inside = false
     var previousIndex = ring.size - 1
+    val coords = ring.coords
     for (index in 0 until ring.size) {
-        val startLat = ring.coords[previousIndex * 2].toDouble()
-        val endLat = ring.coords[index * 2].toDouble()
-        val startLon = ring.coords[previousIndex * 2 + 1].toDouble()
-        val endLon = ring.coords[index * 2 + 1].toDouble()
-        val start = GlobeMath.normalizeLon(startLon - longitude)
-        // Unbounded on purpose: the end changes sign relative to the start only when the
-        // edge crosses the probe meridian, never when it crosses ±180°.
-        val end = start + GlobeMath.normalizeLon(endLon - startLon)
+        val startLat = coords[previousIndex * 2].toDouble()
+        val endLat = coords[index * 2].toDouble()
+        val startLon = coords[previousIndex * 2 + 1].toDouble()
+        val endLon = coords[index * 2 + 1].toDouble()
+        var start = startLon - longitude
+        if (start > 180.0) start -= 360.0 else if (start < -180.0) start += 360.0
+        var delta = endLon - startLon
+        if (delta > 180.0) delta -= 360.0 else if (delta < -180.0) delta += 360.0
+        val end = start + delta
         if ((start > 0.0) != (end > 0.0)) {
             val t = start / (start - end)
             if (startLat + (endLat - startLat) * t > latitude) inside = !inside

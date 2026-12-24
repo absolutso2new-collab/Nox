@@ -680,10 +680,22 @@ class MeshForegroundService : Service() {
     }
 
     override fun onTimeout(startId: Int) {
-        stopForegroundAndSelf()
+        handleServiceTimeout()
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {
+        handleServiceTimeout()
+    }
+
+    private fun handleServiceTimeout() {
+        runCatching {
+            updateJob?.cancel()
+            updateJob = null
+            crewSharingJob?.cancel()
+            crewSharingJob = null
+            runCatching { com.bitchat.android.services.MessageRouter.tryGetInstance()?.stopOutboxScheduler() }
+            runCatching { unifiedMeshService?.stopServices() ?: meshService?.stopServices() }
+        }
         stopForegroundAndSelf()
     }
 

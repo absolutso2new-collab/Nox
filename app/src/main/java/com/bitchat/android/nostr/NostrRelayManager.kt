@@ -2000,7 +2000,7 @@ class NostrRelayManager internal constructor(
                     val subscriptionInfo = activeSubscriptions[response.subscriptionId]
                         ?: return
                     if (!isNetworkActionAllowed(subscriptionInfo.liveLocationToken)) return
-                    val matches = try { subscriptionInfo.filter.matches(response.event) } catch (_: Exception) { true }
+                    val matches = try { subscriptionInfo.filter.matches(response.event) } catch (_: Exception) { false }
                     if (!matches) {
                         // Do NOT call deduplicator here to allow the correct subscription to process it later
                         return
@@ -2430,7 +2430,7 @@ class NostrRelayManager internal constructor(
         }
         
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
-            // Server-initiated close; onClosed will follow
+            runCatching { webSocket.close(code, null) }
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {

@@ -491,9 +491,13 @@ class LocationChannelManager private constructor(private val context: Context) {
         geocodingJob = scope.launch(Dispatchers.IO) {
             try {
                 if (!canUseLiveLocation(token)) return@launch
+                // Privacy: coarsen GPS to precision-5 geohash center (~5 km) before reverse geocoding
+                // so exact street/house coordinates never leave the device to Google or OSM.
+                val coarseGh = Geohash.encode(location.latitude, location.longitude, 5)
+                val (coarseLat, coarseLon) = Geohash.decodeToCenter(coarseGh)
                 val addresses = currentGeocoderProvider().getFromLocation(
-                    location.latitude,
-                    location.longitude,
+                    coarseLat,
+                    coarseLon,
                     1,
                     liveLocationToken = token
                 )

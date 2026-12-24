@@ -234,10 +234,14 @@ object FileUtils {
         val baseName = (file.fileName.takeIf { it.isNotBlank() }
             ?: (if (isImage) "img" else "file"))
             .replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .trim('.')
+            .take(120)
+            .ifBlank { if (isImage) "img" else "file" }
         val ext = extFromMime(lowerMime)
         var safeName = if (baseName.contains('.')) baseName else baseName + ext
+        val canonicalDir = dir.canonicalFile
         var idx = 1
-        while (java.io.File(dir, safeName).exists() && idx < 1000) {
+        while (java.io.File(canonicalDir, safeName).exists() && idx < 1000) {
             val dot = safeName.lastIndexOf('.')
             safeName = if (dot > 0) {
                 val b = safeName.substring(0, dot)
@@ -250,7 +254,8 @@ object FileUtils {
         }
 
         return try {
-            val out = java.io.File(dir, safeName)
+            val out = java.io.File(canonicalDir, safeName).canonicalFile
+            if (out.parentFile != canonicalDir) throw SecurityException("Path traversal blocked")
             out.outputStream().use { it.write(file.content) }
             out.absolutePath
         } catch (_: Exception) {

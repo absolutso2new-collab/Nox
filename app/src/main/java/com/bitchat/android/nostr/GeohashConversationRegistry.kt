@@ -42,6 +42,11 @@ object GeohashConversationRegistry {
 
     fun get(convKey: String): String? = map[convKey]
 
+    fun remove(convKey: String) {
+        map.remove(convKey)
+        prefs?.edit()?.remove(convKey)?.apply()
+    }
+
     fun snapshot(): Map<String, String> = map.toMap()
 
     fun clear() {

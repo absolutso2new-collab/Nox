@@ -201,9 +201,9 @@ class NoxLanEngine(context: Context) {
             discoveryPaused = false
         }
         incomingDir.mkdirs()
-        val safeTag = displayName.replace(Regex("[^A-Za-z0-9_-]"), "").take(12).ifBlank { "Node" }
         localPeerId = (identity?.myPeerIdHex ?: peerId).ifBlank { UUID.randomUUID().toString().replace("-", "").take(16) }.take(16)
-        localServiceName = "Nox-$safeTag-${localPeerId.take(8)}"
+        // Privacy: never broadcast cleartext user nickname over mDNS on public Wi-Fi
+        localServiceName = "Nox-${localPeerId.take(8)}"
 
         fileServerJob = scope.launch {
             try {
@@ -262,7 +262,9 @@ class NoxLanEngine(context: Context) {
         synchronized(stateLock) {
             if (discoveryPaused) return
             discoveryPaused = true
+            runCatching { registrationListener?.let { nsdManager?.unregisterService(it) } }
             runCatching { discoveryListener?.let { nsdManager?.stopServiceDiscovery(it) } }
+            registrationListener = null
             discoveryListener = null
             resolveQueue.clear()
             resolving.set(false)
@@ -273,6 +275,10 @@ class NoxLanEngine(context: Context) {
         synchronized(stateLock) {
             if (!discoveryPaused) return
             discoveryPaused = false
+            val port = fileServerSocket?.localPort ?: 0
+            if (port > 0 && registrationListener == null) {
+                registerService(localServiceName, localPeerId, port)
+            }
             startDiscovery()
         }
     }
@@ -306,8 +312,8 @@ class NoxLanEngine(context: Context) {
     }
 
     private fun acquireTransferLocks() {
-        if (activeTransferLeases.incrementAndGet() == 1) {
-            synchronized(stateLock) {
+        synchronized(stateLock) {
+            if (activeTransferLeases.incrementAndGet() == 1) {
                 runCatching {
                     if (wakeLock == null) {
                         wakeLock = powerManager?.newWakeLock(
@@ -335,9 +341,11 @@ class NoxLanEngine(context: Context) {
     }
 
     private fun releaseTransferLocks() {
-        val remaining = activeTransferLeases.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
-        if (remaining == 0) {
-            releaseAllTransferLocks()
+        synchronized(stateLock) {
+            val remaining = activeTransferLeases.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
+            if (remaining == 0) {
+                releaseAllTransferLocks()
+            }
         }
     }
 
@@ -381,13 +389,11 @@ class NoxLanEngine(context: Context) {
                 }
                 updateTransfer(LanTransferProgress(transferId, fileName, 0L, fileSize, isOutgoing = true))
 
-                val socket = Socket()
-                socket.sendBufferSize = TCP_BUFFER_BYTES
-                socket.tcpNoDelay = true
-                socket.soTimeout = TCP_READ_TIMEOUT_MS
-                socket.connect(InetSocketAddress(peer.host, peer.port), TCP_CONNECT_TIMEOUT_MS)
-
-                socket.use { s ->
+                Socket().use { s ->
+                    s.sendBufferSize = TCP_BUFFER_BYTES
+                    s.tcpNoDelay = true
+                    s.soTimeout = TCP_READ_TIMEOUT_MS
+                    s.connect(InetSocketAddress(peer.host, peer.port), TCP_CONNECT_TIMEOUT_MS)
                     val out = DataOutputStream(BufferedOutputStream(s.getOutputStream(), CHUNK_SIZE))
                     val inp = DataInputStream(BufferedInputStream(s.getInputStream()))
                     val keys = performClientHandshake(inp, out, FRAME_FILE, expectedPeerId)
@@ -545,12 +551,12 @@ class NoxLanEngine(context: Context) {
         onReceived: (String, File) -> Unit,
     ) {
         if (!keys.authenticated) return
-        acquireTransferLocks()
         val transferId = UUID.randomUUID().toString()
         var sanitized = "nox_file.bin"
         var declaredSize = 0L
         var received = 0L
         var partFile: File? = null
+        var locksAcquired = false
         try {
             val headerLen = inp.readInt()
             if (headerLen !in 16..4096) return
@@ -564,6 +570,10 @@ class NoxLanEngine(context: Context) {
 
             val availableBytes = runCatching { StatFs(dir.absolutePath).availableBytes }.getOrDefault(0L)
             if (availableBytes < declaredSize + 32L * 1024L * 1024L) return
+
+            // Acquire WakeLock/WifiLock ONLY after authenticated header & disk budget are verified
+            acquireTransferLocks()
+            locksAcquired = true
 
             sanitized = File(rawName).name
                 .replace(Regex("[\\\\/:*?\"<>|]"), "_")
@@ -580,21 +590,28 @@ class NoxLanEngine(context: Context) {
             var chunkIndex = 1L
             var sawFinal = false
             var lastUiUpdate = 0L
+            var lastWakeRenew = System.currentTimeMillis()
 
             FileOutputStream(pf).use { out ->
                 while (true) {
                     val flag = inp.readByte()
                     if (flag == 0x7F.toByte()) break
+                    if (sawFinal) {
+                        throw IllegalStateException("Extra frame received after CHUNK_FLAG_FINAL")
+                    }
                     if (flag != CHUNK_FLAG_DATA && flag != CHUNK_FLAG_FINAL) {
                         throw IllegalStateException("Unexpected chunk flag: $flag")
                     }
                     val cipherLen = inp.readInt()
-                    if (cipherLen <= 0 || cipherLen > CHUNK_SIZE + 64) {
+                    if (cipherLen <= 16 || cipherLen > CHUNK_SIZE + 64) {
                         throw IllegalStateException("Invalid encrypted chunk size: $cipherLen")
                     }
                     val enc = ByteArray(cipherLen)
                     inp.readFully(enc)
                     val plain = decryptChunk(keys.rxKey, keys.rxIv, chunkIndex++, keys.transcriptHash, flag, enc)
+                    if (plain.isEmpty()) {
+                        throw IllegalStateException("Empty data chunk rejected")
+                    }
                     out.write(plain)
                     received += plain.size
                     if (received > declaredSize) {
@@ -602,6 +619,10 @@ class NoxLanEngine(context: Context) {
                     }
                     if (flag == CHUNK_FLAG_FINAL) sawFinal = true
                     val now = System.currentTimeMillis()
+                    if (now - lastWakeRenew >= 10 * 60 * 1000L) {
+                        lastWakeRenew = now
+                        renewWakeLockIfHeld()
+                    }
                     if (now - lastUiUpdate >= 150L || received >= declaredSize) {
                         lastUiUpdate = now
                         updateTransfer(LanTransferProgress(transferId, sanitized, received, declaredSize, isOutgoing = false))
@@ -628,7 +649,7 @@ class NoxLanEngine(context: Context) {
             Log.w(TAG, "LAN encrypted file receive failed: ${e.message}")
             updateTransfer(LanTransferProgress(transferId, sanitized, received, declaredSize, isOutgoing = false, error = e.message))
         } finally {
-            releaseTransferLocks()
+            if (locksAcquired) releaseTransferLocks()
         }
     }
 
@@ -724,24 +745,6 @@ class NoxLanEngine(context: Context) {
         val nowMs = System.currentTimeMillis()
         if (kotlin.math.abs(nowMs - ts) > 120_000L) return null
 
-        val nonceKey = "$remotePeerId:${nonceI.joinToString("") { "%02x".format(it) }}"
-        val isReplay = synchronized(seenClientNonces) {
-            val it = seenClientNonces.entries.iterator()
-            while (it.hasNext()) {
-                if (nowMs - it.next().value > 120_000L) it.remove()
-            }
-            if (seenClientNonces.containsKey(nonceKey)) {
-                true
-            } else {
-                seenClientNonces[nonceKey] = nowMs
-                false
-            }
-        }
-        if (isReplay) {
-            Log.w(TAG, "Rejected replayed LAN ClientHello nonce")
-            return null
-        }
-
         val sigILen = inp.readUnsignedShort()
         if (sigILen !in 0..128) return null
         val sigI = ByteArray(sigILen).also { if (sigILen > 0) inp.readFully(it) }
@@ -764,6 +767,26 @@ class NoxLanEngine(context: Context) {
         val trustedKey = idProv.resolveTrustedSigningKey(remotePeerId)
         if (trustedKey == null || sigI.size != 64 || !idProv.verifyEd25519(sigI, "NOX_LAN_V3_I".toByteArray() + helloBody, trustedKey)) {
             Log.w(TAG, "Rejected unauthenticated or forged LAN client")
+            return null
+        }
+
+        // Record nonce ONLY AFTER Ed25519 authentication succeeds so unauthenticated LAN hosts
+        // cannot poison or evict legitimate nonces from the replay cache.
+        val nonceKey = "$remotePeerId:${nonceI.joinToString("") { "%02x".format(it) }}"
+        val isReplay = synchronized(seenClientNonces) {
+            val it = seenClientNonces.entries.iterator()
+            while (it.hasNext()) {
+                if (nowMs - it.next().value > 120_000L) it.remove()
+            }
+            if (seenClientNonces.containsKey(nonceKey)) {
+                true
+            } else {
+                seenClientNonces[nonceKey] = nowMs
+                false
+            }
+        }
+        if (isReplay) {
+            Log.w(TAG, "Rejected replayed LAN ClientHello nonce")
             return null
         }
         val authenticated = true
@@ -976,11 +999,19 @@ class NoxLanEngine(context: Context) {
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
                 if (serviceInfo.serviceType != SERVICE_TYPE) return
                 if (serviceInfo.serviceName == localServiceName) return
-                resolveQueue.add(serviceInfo)
+                if (resolveQueue.size < 64 && resolveQueue.none { it.serviceName == serviceInfo.serviceName }) {
+                    resolveQueue.add(serviceInfo)
+                }
                 drainResolveQueue()
             }
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                _peers.update { list -> list.filterNot { it.serviceName == serviceInfo.serviceName } }
+                val lostHost = serviceInfo.host?.hostAddress
+                _peers.update { list ->
+                    list.filterNot {
+                        it.serviceName == serviceInfo.serviceName &&
+                            (lostHost == null || it.host == lostHost)
+                    }
+                }
             }
             override fun onDiscoveryStopped(serviceType: String) = Unit
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
@@ -1004,12 +1035,23 @@ class NoxLanEngine(context: Context) {
                     drainResolveQueue()
                 }
                 override fun onServiceResolved(info: NsdServiceInfo) {
-                    val host = info.host?.hostAddress
-                    if (!host.isNullOrBlank() && info.port > 0) {
+                    val addr = info.host
+                    val host = addr?.hostAddress
+                    // Prevent mDNS SSRF/port-scan: accept only private RFC1918 / link-local / ULA LAN addresses
+                    val isPrivateLan = addr != null &&
+                        !addr.isLoopbackAddress &&
+                        !addr.isMulticastAddress &&
+                        !addr.isAnyLocalAddress &&
+                        (addr.isSiteLocalAddress || addr.isLinkLocalAddress ||
+                            (addr.address.size == 16 && (addr.address[0].toInt() and 0xFE) == 0xFC))
+                    if (isPrivateLan && !host.isNullOrBlank() && info.port in 1024..65535) {
                         val pid = info.attributes["pid"]?.toString(Charsets.UTF_8)
                             ?: info.serviceName.substringAfterLast('-')
                         val peer = LanPeer(info.serviceName, pid, host, info.port)
-                        _peers.update { list -> list.filterNot { it.serviceName == peer.serviceName && it.host == peer.host } + peer }
+                        _peers.update { list ->
+                            val filtered = list.filterNot { it.serviceName == peer.serviceName && it.host == peer.host }
+                            (filtered + peer).takeLast(32)
+                        }
                     }
                     resolving.set(false)
                     drainResolveQueue()

@@ -114,18 +114,23 @@ internal fun markerHeat(messages: Int): Float =
 fun markerColor(messages: Int, colors: GlobeActivityColors): Color =
     if (messages <= 0) colors.quiet else lerpHue(colors.active, colors.hot, markerHeat(messages))
 
-/** Interpolates around the hue wheel, so green to orange passes yellow instead of mud. */
+private val hsvScratchA = ThreadLocal.withInitial { FloatArray(3) }
+private val hsvScratchB = ThreadLocal.withInitial { FloatArray(3) }
+private val hsvScratchOut = ThreadLocal.withInitial { FloatArray(3) }
+
+/** Interpolates around the hue wheel with zero per-call array allocations. */
 internal fun lerpHue(from: Color, to: Color, t: Float): Color {
-    val a = FloatArray(3).also { android.graphics.Color.colorToHSV(from.toArgb(), it) }
-    val b = FloatArray(3).also { android.graphics.Color.colorToHSV(to.toArgb(), it) }
+    val a = hsvScratchA.get()!!
+    val b = hsvScratchB.get()!!
+    val hsv = hsvScratchOut.get()!!
+    android.graphics.Color.colorToHSV(from.toArgb(), a)
+    android.graphics.Color.colorToHSV(to.toArgb(), b)
     var dh = b[0] - a[0]
     if (dh > 180f) dh -= 360f
     if (dh < -180f) dh += 360f
-    val hsv = floatArrayOf(
-        (a[0] + dh * t + 360f) % 360f,
-        a[1] + (b[1] - a[1]) * t,
-        a[2] + (b[2] - a[2]) * t
-    )
+    hsv[0] = (a[0] + dh * t + 360f) % 360f
+    hsv[1] = a[1] + (b[1] - a[1]) * t
+    hsv[2] = a[2] + (b[2] - a[2]) * t
     return Color(android.graphics.Color.HSVToColor(hsv))
 }
 
@@ -219,8 +224,14 @@ internal fun DrawScope.drawGlobeMarkers(
     textPaint.typeface = typeface
     textPaint.textAlign = Paint.Align.CENTER
 
+    val ambientStroke = Stroke(1.2f * density)
+    val pulseStroke = Stroke(width = 1.6f * density)
+    val rimStroke = Stroke(width = 1f * density)
+    val selectedStroke = Stroke(width = 2f * density)
+
     // Heartbeat-only markers first so conversations always sit on top.
-    for (frame in frames.sortedBy { it.marker.messages * 1_000 + it.marker.people }) {
+    val ordered = if (frames.size <= 1) frames else frames.sortedBy { it.marker.messages * 1_000 + it.marker.people }
+    for (frame in ordered) {
         val marker = frame.marker
         val radius = frame.radius
         if (radius < 0.5f || frame.alpha <= 0.01f) continue
@@ -230,36 +241,19 @@ internal fun DrawScope.drawGlobeMarkers(
         val selected = marker.channels.any { it.geohash == selectedGeohash }
 
         if (marker.isAmbient) {
-            drawCircle(
-                brush = Brush.radialGradient(
-                    0f to color.copy(alpha = 0.22f * a),
-                    1f to Color.Transparent,
-                    center = center,
-                    radius = radius * AMBIENT_GLOW_SCALE
-                ),
-                radius = radius * AMBIENT_GLOW_SCALE,
-                center = center
-            )
+            drawCircle(color.copy(alpha = 0.14f * a), radius = radius * AMBIENT_GLOW_SCALE, center = center)
             drawCircle(color.copy(alpha = 0.30f * a), radius = radius, center = center)
-            drawCircle(color.copy(alpha = 0.85f * a), radius = radius, center = center, style = Stroke(1.2f * density))
+            drawCircle(color.copy(alpha = 0.85f * a), radius = radius, center = center, style = ambientStroke)
         } else {
-            drawCircle(
-                brush = Brush.radialGradient(
-                    0f to color.copy(alpha = 0.45f * a),
-                    0.45f to color.copy(alpha = 0.16f * a),
-                    1f to Color.Transparent,
-                    center = center,
-                    radius = radius * GLOW_SCALE
-                ),
-                radius = radius * GLOW_SCALE,
-                center = center
-            )
-            if (nowSeconds - marker.lastActiveAt < MARKER_RECENT_SECONDS) {
+            // Fast 2-ring soft glow (avoids creating native Skia RadialGradient Shaders per marker per frame)
+            drawCircle(color.copy(alpha = 0.12f * a), radius = radius * GLOW_SCALE, center = center)
+            drawCircle(color.copy(alpha = 0.24f * a), radius = radius * (GLOW_SCALE * 0.62f), center = center)
+            if (pulsePhase > 0f && nowSeconds - marker.lastActiveAt < MARKER_RECENT_SECONDS) {
                 drawCircle(
                     color = color.copy(alpha = 0.6f * (1f - pulsePhase) * a),
                     radius = radius * (1f + 1.1f * pulsePhase),
                     center = center,
-                    style = Stroke(width = 1.6f * density)
+                    style = pulseStroke
                 )
             }
             if (marker.isCluster) {
@@ -270,7 +264,7 @@ internal fun DrawScope.drawGlobeMarkers(
                 color = Color.White.copy(alpha = 0.5f * a),
                 radius = radius - 0.5f * density,
                 center = center,
-                style = Stroke(width = 1f * density)
+                style = rimStroke
             )
         }
 
@@ -279,7 +273,7 @@ internal fun DrawScope.drawGlobeMarkers(
                 color = colors.selection.copy(alpha = a),
                 radius = radius + 4.5f * density,
                 center = center,
-                style = Stroke(width = 2f * density)
+                style = selectedStroke
             )
         }
 

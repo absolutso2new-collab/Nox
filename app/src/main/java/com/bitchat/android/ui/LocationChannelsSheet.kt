@@ -47,7 +47,10 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -177,7 +180,7 @@ fun LocationChannelsSheet(
     val showNearbyLoading = nearbyChannels.isEmpty() &&
         permissionState == LocationChannelManager.PermissionState.AUTHORIZED &&
         locationServicesEnabled
-    var showGeohashHelp by remember { mutableStateOf(false) }
+    var showGeohashHelp by rememberSaveable { mutableStateOf(false) }
 
     if (isPresented) {
         BitchatScreenContainer(
@@ -306,7 +309,7 @@ fun LocationChannelsSheet(
                                     icon = PaperIcons.Info,
                                     contentDescription = "Что такое геоканалы и коды",
                                     onClick = { showGeohashHelp = true },
-                                    size = 30.dp,
+                                    size = 36.dp,
                                     iconSize = 16.dp,
                                     elevated = false,
                                     container = palette.sunken
@@ -460,16 +463,6 @@ fun LocationChannelsSheet(
                     title = {
                         BitchatSheetTitle(
                             text = stringResource(R.string.location_channels_title)
-                        )
-                    },
-                    actions = {
-                        com.bitchat.android.core.ui.component.paper.PaperIconButton(
-                            icon = PaperIcons.Info,
-                            contentDescription = "Справка по геоканалам",
-                            onClick = { showGeohashHelp = true },
-                            size = 36.dp,
-                            iconSize = 18.dp,
-                            modifier = Modifier.padding(end = 6.dp)
                         )
                     }
                 )
@@ -798,7 +791,10 @@ internal fun GeohashHelpDialog(onDismiss: () -> Unit) {
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
                     text = "Код вроде #v1f или #ucfv — это геохеш (короткий код участка карты на Земле). Чем длиннее код, тем меньше и точнее область:",
                     style = MaterialTheme.typography.bodySmall,

@@ -37,33 +37,36 @@ object Geohash {
     fun encode(latitude: Double, longitude: Double, precision: Int): String {
         if (precision <= 0) return ""
 
-        var latInterval = -90.0 to 90.0
-        var lonInterval = -180.0 to 180.0
+        var latMin = -90.0
+        var latMax = 90.0
+        var lonMin = -180.0
+        var lonMax = 180.0
 
         var isEven = true
         var bit = 0
         var ch = 0
-        val geohash = StringBuilder()
+        val out = CharArray(precision)
+        var outLen = 0
 
         val lat = latitude.coerceIn(-90.0, 90.0)
         val lon = longitude.coerceIn(-180.0, 180.0)
 
-        while (geohash.length < precision) {
+        while (outLen < precision) {
             if (isEven) {
-                val mid = (lonInterval.first + lonInterval.second) / 2
+                val mid = (lonMin + lonMax) * 0.5
                 if (lon >= mid) {
                     ch = ch or (1 shl (4 - bit))
-                    lonInterval = mid to lonInterval.second
+                    lonMin = mid
                 } else {
-                    lonInterval = lonInterval.first to mid
+                    lonMax = mid
                 }
             } else {
-                val mid = (latInterval.first + latInterval.second) / 2
+                val mid = (latMin + latMax) * 0.5
                 if (lat >= mid) {
                     ch = ch or (1 shl (4 - bit))
-                    latInterval = mid to latInterval.second
+                    latMin = mid
                 } else {
-                    latInterval = latInterval.first to mid
+                    latMax = mid
                 }
             }
 
@@ -71,13 +74,13 @@ object Geohash {
             if (bit < 4) {
                 bit += 1
             } else {
-                geohash.append(base32Chars[ch])
+                out[outLen++] = base32Chars[ch]
                 bit = 0
                 ch = 0
             }
         }
 
-        return geohash.toString()
+        return String(out, 0, outLen)
     }
 
     /**
@@ -127,36 +130,32 @@ object Geohash {
     fun decodeToBounds(geohash: String): Bounds {
         if (geohash.isEmpty()) return Bounds(0.0, 0.0, 0.0, 0.0)
 
-        var latInterval = -90.0 to 90.0
-        var lonInterval = -180.0 to 180.0
+        var latMin = -90.0
+        var latMax = 90.0
+        var lonMin = -180.0
+        var lonMax = 180.0
         var isEven = true
 
-        geohash.lowercase().forEach { ch ->
+        for (i in 0 until geohash.length) {
+            val ch = geohash[i].lowercaseChar()
             val cd = charToValue[ch] ?: return Bounds(0.0, 0.0, 0.0, 0.0)
-            for (mask in intArrayOf(16, 8, 4, 2, 1)) {
+            for (bit in 0 until 5) {
+                val mask = 1 shl (4 - bit)
                 if (isEven) {
-                    val mid = (lonInterval.first + lonInterval.second) / 2
-                    if ((cd and mask) != 0) {
-                        lonInterval = mid to lonInterval.second
-                    } else {
-                        lonInterval = lonInterval.first to mid
-                    }
+                    val mid = (lonMin + lonMax) * 0.5
+                    if ((cd and mask) != 0) lonMin = mid else lonMax = mid
                 } else {
-                    val mid = (latInterval.first + latInterval.second) / 2
-                    if ((cd and mask) != 0) {
-                        latInterval = mid to latInterval.second
-                    } else {
-                        latInterval = latInterval.first to mid
-                    }
+                    val mid = (latMin + latMax) * 0.5
+                    if ((cd and mask) != 0) latMin = mid else latMax = mid
                 }
                 isEven = !isEven
             }
         }
         return Bounds(
-            latMin = minOf(latInterval.first, latInterval.second),
-            latMax = maxOf(latInterval.first, latInterval.second),
-            lonMin = minOf(lonInterval.first, lonInterval.second),
-            lonMax = maxOf(lonInterval.first, lonInterval.second)
+            latMin = minOf(latMin, latMax),
+            latMax = maxOf(latMin, latMax),
+            lonMin = minOf(lonMin, lonMax),
+            lonMax = maxOf(lonMin, lonMax)
         )
     }
 

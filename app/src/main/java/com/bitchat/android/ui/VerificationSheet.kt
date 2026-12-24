@@ -114,6 +114,7 @@ fun VerificationSheet(
     if (!isPresented) return
 
     var selectedTab by rememberSaveable { mutableStateOf(if (startsScanning) 1 else 0) } // 0 = My Code, 1 = Scan
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val nickname by viewModel.nickname.collectAsStateWithLifecycle()
     val qrString = rememberMyQrString(viewModel, nickname)
@@ -164,8 +165,13 @@ fun VerificationSheet(
                                 val candidate = qr?.npub ?: code
                                 if (viewModel.parseNoxCodeToPubkeyHex(candidate) != null) {
                                     scope.launch {
-                                        if (viewModel.startAccountNostrChat(candidate).isSuccess) {
-                                            onDismiss()
+                                        val res = viewModel.startAccountNostrChat(candidate)
+                                        if (res.isFailure) {
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                res.exceptionOrNull()?.message ?: "Не удалось открыть чат",
+                                                android.widget.Toast.LENGTH_SHORT
+                                            ).show()
                                         }
                                     }
                                 }
@@ -372,13 +378,15 @@ private fun ScannerView(
     DisposableEffect(Unit) {
         val executor = ContextCompat.getMainExecutor(context)
         var cameraProvider: ProcessCameraProvider? = null
+        var disposed = false
 
         cameraProviderFuture.addListener(
             {
-                val provider = cameraProviderFuture.get()
+                if (disposed) return@addListener
+                val provider = runCatching { cameraProviderFuture.get() }.getOrNull() ?: return@addListener
                 cameraProvider = provider
                 val preview = Preview.Builder().build().also {
-                    it.setSurfaceProvider { request -> surfaceRequests.value = request }
+                    it.setSurfaceProvider { request -> if (!disposed) surfaceRequests.value = request }
                 }
                 val analysis = ImageAnalysis.Builder()
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
@@ -401,8 +409,10 @@ private fun ScannerView(
         )
 
         onDispose {
+            disposed = true
             surfaceRequests.value = null
             runCatching { cameraProvider?.unbindAll() }
+            runCatching { analyzer.close() }
             cameraExecutor.shutdown()
         }
     }
@@ -501,6 +511,10 @@ internal class QRCodeAnalyzer(
             .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
             .build()
     )
+
+    fun close() {
+        runCatching { scanner.close() }
+    }
 
     @ExperimentalGetImage
     override fun analyze(imageProxy: ImageProxy) {

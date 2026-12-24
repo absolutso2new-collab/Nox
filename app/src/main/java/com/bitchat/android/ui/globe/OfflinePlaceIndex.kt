@@ -202,7 +202,12 @@ object OfflinePlaceIndex {
         if (q.length < 2) return emptyList()
 
         val results = mutableListOf<Pair<Int, OfflinePlace>>()
-        val seenNames = HashSet<String>()
+        val seenCoords = ArrayList<Pair<Double, Double>>()
+
+        fun isDuplicateCoord(lat: Double, lon: Double): Boolean =
+            seenCoords.any { (eLat, eLon) ->
+                kotlin.math.abs(eLat - lat) < 0.35 && kotlin.math.abs(eLon - lon) < 0.35
+            }
 
         for (place in curated) {
             val nameNorm = place.name.lowercase().replace('ё', 'е')
@@ -219,32 +224,29 @@ object OfflinePlaceIndex {
             }
             if (score >= 0) {
                 results.add(score to place)
-                seenNames.add(nameNorm)
+                seenCoords.add(place.lat to place.lon)
             }
         }
 
-        if (results.size < limit) {
-            for (city in worldCities) {
-                val cNorm = city.name.lowercase()
-                if (cNorm in seenNames) continue
-                val score = when {
-                    cNorm == q -> 1
-                    cNorm.startsWith(q) -> 3
-                    cNorm.contains(q) -> 6
-                    else -> -1
-                }
-                if (score >= 0) {
-                    results.add(
-                        score to OfflinePlace(
-                            name = city.name,
-                            region = if (city.capital) "Столица" else "Город",
-                            lat = city.lat.toDouble(),
-                            lon = city.lon.toDouble(),
-                            precision = 4,
-                        )
+        for (city in worldCities) {
+            val cNorm = city.name.lowercase().replace('ё', 'е')
+            val score = when {
+                cNorm == q -> 1
+                cNorm.startsWith(q) -> 3
+                cNorm.contains(q) -> 6
+                else -> -1
+            }
+            if (score >= 0 && !isDuplicateCoord(city.lat.toDouble(), city.lon.toDouble())) {
+                results.add(
+                    score to OfflinePlace(
+                        name = city.name,
+                        region = if (city.capital) "Столица" else "Город",
+                        lat = city.lat.toDouble(),
+                        lon = city.lon.toDouble(),
+                        precision = 4,
                     )
-                    seenNames.add(cNorm)
-                }
+                )
+                seenCoords.add(city.lat.toDouble() to city.lon.toDouble())
             }
         }
 

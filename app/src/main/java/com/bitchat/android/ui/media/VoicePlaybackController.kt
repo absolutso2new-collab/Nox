@@ -82,16 +82,19 @@ object VoicePlaybackController {
     }
 
     fun togglePlay(context: Context, path: String) {
-        val cur = _state.value
-        if (cur.activePath == path && player != null) {
-            if (cur.isPlaying) {
-                pause()
+        val action = synchronized(lock) {
+            val cur = _state.value
+            if (cur.activePath == path && player != null) {
+                if (cur.isPlaying) 1 else 2
             } else {
-                resume(context)
+                0
             }
-            return
         }
-        startNew(context.applicationContext, path)
+        when (action) {
+            1 -> pause()
+            2 -> resume(context)
+            else -> startNew(context.applicationContext, path)
+        }
     }
 
     fun seekTo(path: String, fraction: Float) {
@@ -137,10 +140,15 @@ object VoicePlaybackController {
 
     private fun resume(context: Context) {
         synchronized(lock) {
+            val p = player ?: return
             requestFocus(context.applicationContext)
-            runCatching { player?.start() }
-            _state.value = _state.value.copy(isPlaying = true)
-            startProgressTicker()
+            if (runCatching { p.start() }.isSuccess) {
+                _state.value = _state.value.copy(isPlaying = true)
+                startProgressTicker()
+            } else {
+                abandonFocus()
+                _state.value = _state.value.copy(isPlaying = false, errorPath = _state.value.activePath)
+            }
         }
     }
 
@@ -193,16 +201,14 @@ object VoicePlaybackController {
                 }
             }
             created.setOnErrorListener { _, _, _ ->
-                var wasCurrent = false
                 synchronized(lock) {
-                    if (player === created) {
-                        wasCurrent = true
-                    }
-                }
-                if (wasCurrent) {
-                    stopAll()
+                    if (player !== created) return@setOnErrorListener true
+                    progressJob?.cancel()
+                    player = null
+                    abandonFocus()
                     _state.value = VoicePlaybackState(activePath = path, errorPath = path)
                 }
+                scope.launch { runCatching { created.release() } }
                 true
             }
 
@@ -240,14 +246,23 @@ object VoicePlaybackController {
 
     private fun startProgressTicker() {
         progressJob?.cancel()
+        val mySeq = sessionSeq.get()
         progressJob = scope.launch {
             while (isActive) {
-                val p = synchronized(lock) { player } ?: break
-                val dur = _state.value.durationMs.coerceAtLeast(1)
-                val playing = runCatching { p.isPlaying }.getOrDefault(false)
-                if (!playing) break
-                val pos = runCatching { p.currentPosition }.getOrDefault(0)
-                _state.value = _state.value.copy(progress = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f))
+                val snap = synchronized(lock) {
+                    if (sessionSeq.get() != mySeq) return@synchronized null
+                    val p = player ?: return@synchronized null
+                    val cur = _state.value
+                    if (!cur.isPlaying) return@synchronized null
+                    val playing = runCatching { p.isPlaying }.getOrDefault(false)
+                    if (!playing) return@synchronized Pair(false, cur.progress)
+                    val dur = cur.durationMs.coerceAtLeast(1)
+                    val pos = runCatching { p.currentPosition }.getOrDefault(0)
+                    Pair(true, (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f))
+                } ?: break
+                if (snap.first) {
+                    _state.value = _state.value.copy(progress = snap.second)
+                }
                 delay(80L)
             }
         }
@@ -255,6 +270,7 @@ object VoicePlaybackController {
 
     private fun requestFocus(appContext: Context) {
         val am = audioManager ?: (appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager).also { audioManager = it } ?: return
+        abandonFocus()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                 .setAudioAttributes(

@@ -57,8 +57,8 @@ class PeerFingerprintManager private constructor() {
         val fingerprint = calculateFingerprint(publicKey)
 
         if (existingFingerprint != null && existingFingerprint != fingerprint) {
-            Log.w(TAG, "Fingerprint mismatch for peer $peerID: $existingFingerprint != $fingerprint")
-            throw IllegalStateException("Fingerprint mismatch for peer $peerID: $existingFingerprint != $fingerprint")
+            Log.w(TAG, "Fingerprint mismatch detected for peer")
+            throw IllegalStateException("Fingerprint mismatch for peer")
         }
         
         // Store bidirectional mapping

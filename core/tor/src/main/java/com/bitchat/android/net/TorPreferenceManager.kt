@@ -14,14 +14,15 @@ object TorPreferenceManager {
 
     fun init(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (!prefs.getBoolean(KEY_TOR_DEFAULT_MIGRATED_V130, false)) {
+        val saved = prefs.getString(KEY_TOR_MODE, null)
+        if (saved == null) {
             prefs.edit()
                 .putString(KEY_TOR_MODE, TorMode.OFF.name)
                 .putBoolean(KEY_TOR_DEFAULT_MIGRATED_V130, true)
                 .apply()
         }
-        val saved = prefs.getString(KEY_TOR_MODE, TorMode.OFF.name)
-        val mode = runCatching { TorMode.valueOf(saved ?: TorMode.OFF.name) }.getOrDefault(TorMode.OFF)
+        val effective = prefs.getString(KEY_TOR_MODE, TorMode.OFF.name)
+        val mode = runCatching { TorMode.valueOf(effective ?: TorMode.OFF.name) }.getOrDefault(TorMode.OFF)
         _modeFlow.value = mode
     }
 

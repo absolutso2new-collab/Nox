@@ -16,7 +16,7 @@ import kotlin.coroutines.resume
 class OpenStreetMapGeocoderProvider : GeocoderProvider {
     private val TAG = "OSMGeocoderProvider"
     private val gson = Gson()
-    private val userAgent = "Bitchat-Android/1.0"
+    private val userAgent = "Nox-Android/1.3"
 
     override suspend fun getFromLocation(
         latitude: Double,
@@ -26,7 +26,7 @@ class OpenStreetMapGeocoderProvider : GeocoderProvider {
     ): List<Address> {
         return suspendCancellableCoroutine { continuation ->
             val lang = Locale.getDefault().toLanguageTag()
-            val url = "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=$latitude&lon=$longitude&zoom=18&addressdetails=1&accept-language=$lang"
+            val url = "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=$latitude&lon=$longitude&zoom=12&addressdetails=1&accept-language=$lang"
             val request = Request.Builder()
                 .url(url)
                 .header("User-Agent", userAgent)

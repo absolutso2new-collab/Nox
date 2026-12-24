@@ -76,8 +76,12 @@ fun ProfileScreen(
     val scope = rememberCoroutineScope()
     val nickname by viewModel.nickname.collectAsStateWithLifecycle()
     val qrString = rememberMyQrString(viewModel, nickname)
-    val myNpub = remember { viewModel.getCurrentNpub().orEmpty() }
-    var showAddFriendDialog by remember { mutableStateOf(false) }
+    val myNpub by androidx.compose.runtime.produceState(initialValue = "") {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            viewModel.getCurrentNpub().orEmpty()
+        }
+    }
+    var showAddFriendDialog by rememberSaveable { mutableStateOf(false) }
     var addFriendError by remember { mutableStateOf<String?>(null) }
 
     BitchatScreenContainer(modifier = modifier, extendsBehindNavigationBar = true) {
@@ -127,9 +131,20 @@ fun ProfileScreen(
                             subtitle = shortCode,
                             leading = { PaperRowIcon(icon = PaperIcons.Copy) },
                             onClick = {
-                                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                                cm?.setPrimaryClip(android.content.ClipData.newPlainText("Nox ID", myNpub))
-                                android.widget.Toast.makeText(context, "Код Nox скопирован", android.widget.Toast.LENGTH_SHORT).show()
+                                runCatching {
+                                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                    val clip = android.content.ClipData.newPlainText("Nox ID", myNpub).apply {
+                                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                            description.extras = android.os.PersistableBundle().apply {
+                                                putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+                                            }
+                                        }
+                                    }
+                                    cm?.setPrimaryClip(clip)
+                                    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.TIRAMISU) {
+                                        android.widget.Toast.makeText(context, "Код Nox скопирован", android.widget.Toast.LENGTH_SHORT).show()
+                                    }
+                                }
                             }
                         )
                         PaperDivider(startInset = PaperRowIconInset)
@@ -184,13 +199,13 @@ fun ProfileScreen(
     if (showAddFriendDialog) {
         AddFriendByCodeDialog(
             errorMessage = addFriendError,
+            onClearError = { addFriendError = null },
             onDismiss = { showAddFriendDialog = false },
             onSubmit = { rawCode ->
                 scope.launch {
                     val res = viewModel.startAccountNostrChat(rawCode)
                     if (res.isSuccess) {
                         showAddFriendDialog = false
-                        onDismiss()
                     } else {
                         addFriendError = res.exceptionOrNull()?.message ?: "Неверный код"
                     }
@@ -203,6 +218,7 @@ fun ProfileScreen(
 @Composable
 internal fun AddFriendByCodeDialog(
     errorMessage: String?,
+    onClearError: () -> Unit = {},
     onDismiss: () -> Unit,
     onSubmit: (String) -> Unit
 ) {
@@ -215,7 +231,10 @@ internal fun AddFriendByCodeDialog(
         textContentColor = palette.inkMuted,
         title = { Text("Написать другу по коду") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
                     text = "Попроси друга открыть Профиль → «Твой код Nox» и прислать код (npub1…). Переписка, фото и голосовые шифруются сквозным шифрованием между любыми городами.",
                     style = MaterialTheme.typography.bodySmall,
@@ -223,11 +242,22 @@ internal fun AddFriendByCodeDialog(
                 )
                 OutlinedTextField(
                     value = code,
-                    onValueChange = { code = it },
+                    onValueChange = {
+                        code = it
+                        onClearError()
+                    },
                     placeholder = { Text("npub1…") },
                     singleLine = true,
                     shape = PaperShapes.CardSmall,
                     colors = paperTextFieldColors(),
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.None,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = { if (code.trim().isNotEmpty()) onSubmit(code) }
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (!errorMessage.isNullOrBlank()) {
@@ -240,11 +270,15 @@ internal fun AddFriendByCodeDialog(
             }
         },
         confirmButton = {
+            val enabled = code.trim().isNotEmpty()
             TextButton(
                 onClick = { onSubmit(code) },
-                enabled = code.trim().isNotEmpty()
+                enabled = enabled
             ) {
-                Text("Открыть чат", color = palette.action)
+                Text(
+                    "Открыть чат",
+                    color = if (enabled) palette.action else palette.inkFaint
+                )
             }
         },
         dismissButton = {

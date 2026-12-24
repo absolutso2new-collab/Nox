@@ -565,7 +565,7 @@ class NostrTransport internal constructor(
         val fromIdentity = try {
             geohashIdentityProvider(geohash)
         } catch (e: Exception) {
-            Log.e(TAG, "NostrTransport: cannot derive geohash identity for $geohash: ${e.message}")
+            Log.e(TAG, "NostrTransport: cannot derive geohash identity: ${e.message}")
             return
         }
 

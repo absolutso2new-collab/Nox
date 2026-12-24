@@ -19,7 +19,61 @@ object LandData {
          * Preparing this once removes nearly all trigonometry from animated frames.
          */
         val projectionTerms: FloatArray = prepareProjectionTerms(coords, size)
-    )
+    ) {
+        val minLat: Double
+        val maxLat: Double
+        /** Unit 3D centroid and sin(angularRadius) for O(1) back-hemisphere culling. */
+        val capX: Float
+        val capY: Float
+        val capZ: Float
+        val sinCapRadius: Float
+
+        init {
+            var lo = 90.0
+            var hi = -90.0
+            var sx = 0.0
+            var sy = 0.0
+            var sz = 0.0
+            for (i in 0 until size) {
+                val lat = coords[i * 2].toDouble()
+                if (lat < lo) lo = lat
+                if (lat > hi) hi = lat
+                val sinLat = projectionTerms[i * 4].toDouble()
+                val cosLat = projectionTerms[i * 4 + 1].toDouble()
+                val sinLon = projectionTerms[i * 4 + 2].toDouble()
+                val cosLon = projectionTerms[i * 4 + 3].toDouble()
+                sx += cosLat * cosLon
+                sy += cosLat * sinLon
+                sz += sinLat
+            }
+            minLat = lo
+            maxLat = hi
+            val len = kotlin.math.sqrt(sx * sx + sy * sy + sz * sz)
+            if (len > 1e-6 && size > 0) {
+                val cx = sx / len
+                val cy = sy / len
+                val cz = sz / len
+                capX = cx.toFloat()
+                capY = cy.toFloat()
+                capZ = cz.toFloat()
+                var minDot = 1.0
+                for (i in 0 until size) {
+                    val sinLat = projectionTerms[i * 4].toDouble()
+                    val cosLat = projectionTerms[i * 4 + 1].toDouble()
+                    val sinLon = projectionTerms[i * 4 + 2].toDouble()
+                    val cosLon = projectionTerms[i * 4 + 3].toDouble()
+                    val dot = cosLat * cosLon * cx + cosLat * sinLon * cy + sinLat * cz
+                    if (dot < minDot) minDot = dot
+                }
+                val clamped = minDot.coerceIn(-1.0, 1.0)
+                // If angular radius >= 90 deg, disable culling (sinCap = 1.1)
+                sinCapRadius = if (clamped <= 0.0) 1.1f
+                else (kotlin.math.sqrt(1.0 - clamped * clamped) + 0.03).toFloat().coerceAtMost(1.1f)
+            } else {
+                capX = 0f; capY = 0f; capZ = 0f; sinCapRadius = 1.1f
+            }
+        }
+    }
 
     data class City(
         val name: String,

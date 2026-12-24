@@ -154,6 +154,7 @@ class PanicClear internal constructor(
             runCatching { sessionScope.clear() }
         },
         stopTransports = {
+            runCatching { com.bitchat.android.lan.NoxLanEngine.getInstance(application).stop() }
             // Stop START_STICKY MeshForegroundService so AMS does not resurrect the process after
             // a backgrounded panic wipe.
             runCatching {

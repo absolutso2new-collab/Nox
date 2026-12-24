@@ -150,10 +150,8 @@ class MainActivity : OrientationAwareActivity() {
             )
         }
 
-        if (intent.getBooleanExtra("ACTION_QUIT_APP", false)) {
-            Log.d(TAG, "Quit request received in onCreate, finishing activity")
-            finish()
-            return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(false)
         }
 
         if (StartupWipe.isIncompleteOnLaunch) {
@@ -582,12 +580,6 @@ class MainActivity : OrientationAwareActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
 
-        if (intent.getBooleanExtra("ACTION_QUIT_APP", false)) {
-            Log.d(TAG, "Quit request received, finishing activity")
-            finish()
-            return
-        }
-
         if (StartupWipe.isIncompleteOnLaunch) return
 
         if (shutdownCoordinator.get().reopenAfterShutdown()) {
@@ -682,6 +674,10 @@ class MainActivity : OrientationAwareActivity() {
     }
 
     private fun handleNotificationIntent(intent: Intent, navigator: AppNavigator) {
+        // Security: reject spoofed external Intents from third-party apps trying to force-switch geohash/DM channels
+        val token = intent.getStringExtra(NotificationManager.EXTRA_INTERNAL_TOKEN)
+        if (token != NotificationManager.INTERNAL_LAUNCH_TOKEN) return
+
         val shouldOpenPrivateChat = intent.getBooleanExtra(
             NotificationManager.EXTRA_OPEN_PRIVATE_CHAT,
             false
@@ -720,7 +716,7 @@ class MainActivity : OrientationAwareActivity() {
             }
             shouldOpenGeohashChat -> {
                 val geohash = intent.getStringExtra(NotificationManager.EXTRA_GEOHASH)
-                if (geohash != null && navigator.popTo(ChatRoute)) {
+                if (geohash != null && com.bitchat.android.geohash.Geohash.isValidLowercase(geohash) && navigator.popTo(ChatRoute)) {
                     val level = when (geohash.length) {
                         7 -> GeohashChannelLevel.BLOCK
                         6 -> GeohashChannelLevel.NEIGHBORHOOD

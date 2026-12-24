@@ -569,7 +569,8 @@ class ChatViewModel @Inject constructor(
         }
         if (forEveryone) {
             val payload = "NOX_DEL:${message.id}:${message.wireMessageID.orEmpty()}".toByteArray(Charsets.UTF_8)
-            val targetPeer = if (message.isPrivate) state.getSelectedPrivateChatPeerValue() else null
+            val rawTarget = if (message.isPrivate) state.getSelectedPrivateChatPeerValue() else null
+            val targetPeer = rawTarget?.let { com.bitchat.android.services.ContactDirectory.resolve(it).meshPeerID ?: it }
             com.bitchat.android.lan.NoxLanEngine.getInstance(getApplication())
                 .broadcastControlPacket(payload, targetPeerId = targetPeer)
         }
@@ -662,11 +663,14 @@ class ChatViewModel @Inject constructor(
         } else {
             trimmed.removePrefix("nostr:").removePrefix("NOSTR:").trim()
         }
-        ContactIdentityResolver.nostrPubkeyHex(candidate)?.let { return it }
+        ContactIdentityResolver.nostrPubkeyHex(candidate)?.let { hex ->
+            return hex.takeIf { com.bitchat.android.nostr.NostrCrypto.isValidPublicKey(it) }
+        }
         if (candidate.startsWith("npub1", ignoreCase = true)) {
             val decoded = runCatching { com.bitchat.android.nostr.Bech32.decode(candidate.lowercase()) }.getOrNull()
             if (decoded != null && decoded.first == "npub" && decoded.second.size == 32) {
-                return decoded.second.joinToString("") { "%02x".format(it) }
+                val hex = decoded.second.joinToString("") { "%02x".format(it) }
+                return hex.takeIf { com.bitchat.android.nostr.NostrCrypto.isValidPublicKey(it) }
             }
         }
         return null
@@ -678,7 +682,7 @@ class ChatViewModel @Inject constructor(
      */
     suspend fun startAccountNostrChat(rawInput: String): Result<String> {
         val pubkeyHex = parseNoxCodeToPubkeyHex(rawInput)
-            ?: return Result.failure(IllegalArgumentException("Неверный код Nox (ожидается npub1… или 64-hex)"))
+            ?: return Result.failure(IllegalArgumentException("Неверный код Nox (ожидается валидный npub1… или 64-hex)"))
         val ownPubkey = runCatching {
             NostrIdentityBridge.getCurrentNostrIdentity(getApplication())?.publicKeyHex
         }.getOrNull()
@@ -686,18 +690,20 @@ class ChatViewModel @Inject constructor(
             return Result.failure(IllegalArgumentException("Это твой собственный код Nox"))
         }
         val convKey = "nostr_${pubkeyHex.take(16)}"
+        if (privateChatManager.isPeerBlocked(convKey)) {
+            return Result.failure(IllegalStateException("Контакт заблокирован"))
+        }
+        // Clear any stale geohash-channel collision so account DM always routes via account mailbox
+        com.bitchat.android.nostr.GeohashConversationRegistry.remove(convKey)
         val interop = com.bitchat.android.nostr.NostrPeerInteropStore.shared
         interop.recordAccountDmAlias(convKey, pubkeyHex)
         if (interop.mode(pubkeyHex) == null) {
             interop.recordMode(com.bitchat.android.nostr.NostrPeerWireMode.BITCHAT_NIP44_V2, pubkeyHex)
         }
         runCatching { NostrRelayManager.getInstance(getApplication()).connect() }
-        val opened = privateChatSession.start(convKey)
-        return if (opened) {
-            Result.success(convKey)
-        } else {
-            Result.failure(IllegalStateException("Не удалось открыть чат (контакт заблокирован)"))
-        }
+        // Use showSheet so MainActivity navigates to PrivateChatRoute(convKey) immediately!
+        privateChatSession.showSheet(convKey)
+        return Result.success(convKey)
     }
 
     fun endPrivateChat() = privateChatSession.end()
@@ -984,7 +990,8 @@ class ChatViewModel @Inject constructor(
     init {
         viewModelScope.launch(Dispatchers.IO) {
             val app = getApplication<android.app.Application>()
-            val incomingDir = java.io.File(app.filesDir, "files/incoming")
+            // Store incoming LAN files in cacheDir so Android can reclaim space and avoid storage exhaustion
+            val incomingDir = java.io.File(app.cacheDir, "files/incoming")
             val lan = com.bitchat.android.lan.NoxLanEngine.getInstance(app)
             val lanIdentity = object : com.bitchat.android.lan.LanIdentityProvider {
                 override val myPeerIdHex: String
@@ -994,10 +1001,15 @@ class ChatViewModel @Inject constructor(
                 override fun resolveTrustedSigningKey(peerIdHex: String): ByteArray? =
                     runCatching {
                         val normalized = peerIdHex.trim()
-                        meshService.getPeerInfo(normalized)?.signingPublicKey
-                            ?: meshService.getPeerInfo(normalized.lowercase())?.signingPublicKey
+                        val meshTarget = com.bitchat.android.services.ContactDirectory.resolve(normalized).meshPeerID
+                            ?: normalized
+                        if (privateChatManager.isPeerBlocked(normalized) || privateChatManager.isPeerBlocked(meshTarget)) {
+                            return@runCatching null
+                        }
+                        meshService.getPeerInfo(meshTarget)?.signingPublicKey
+                            ?: meshService.getPeerInfo(meshTarget.lowercase())?.signingPublicKey
                             ?: meshService.getPeerNicknames().keys
-                                .firstOrNull { it.equals(normalized, ignoreCase = true) }
+                                .firstOrNull { it.equals(meshTarget, ignoreCase = true) }
                                 ?.let { meshService.getPeerInfo(it)?.signingPublicKey }
                     }.getOrNull()
                 override fun verifyEd25519(signature: ByteArray, data: ByteArray, publicKey: ByteArray): Boolean =
@@ -1015,6 +1027,13 @@ class ChatViewModel @Inject constructor(
                 identity = lanIdentity,
                 onFileReceived = { authenticatedPeerId, file ->
                     viewModelScope.launch(Dispatchers.Main) {
+                        val convId = com.bitchat.android.services.ContactDirectory.canonicalConversationId(authenticatedPeerId)
+                        if (privateChatManager.isPeerBlocked(authenticatedPeerId) || privateChatManager.isPeerBlocked(convId)) {
+                            viewModelScope.launch(Dispatchers.IO) {
+                                com.bitchat.android.features.file.FileUtils.deleteStoredMediaPaths(app, listOf(file.absolutePath))
+                            }
+                            return@launch
+                        }
                         val mime = com.bitchat.android.features.file.FileUtils.getMimeTypeFromExtension(file.name)
                         val type = com.bitchat.android.features.file.FileUtils.messageTypeForMime(mime)
                         val peerNick = runCatching { meshService.getPeerNicknames()[authenticatedPeerId] }.getOrNull()
@@ -1029,7 +1048,7 @@ class ChatViewModel @Inject constructor(
                             recipientNickname = state.getNicknameValue(),
                             senderPeerID = authenticatedPeerId
                         )
-                        messageManager.addPrivateMessage(authenticatedPeerId, msg)
+                        messageManager.addPrivateMessage(convId, msg)
                     }
                 },
                 onControlPacket = { authenticatedPeerId, authenticated, bytes ->

@@ -36,6 +36,8 @@ import com.bitchat.android.R
 import com.bitchat.android.ui.LocalPaperBubbleStyle
 import com.bitchat.android.ui.theme.LocalPaperPalette
 import com.bitchat.android.ui.theme.PaperType
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /**
  * Stateless voice note row backed by the single process-wide [VoicePlaybackController].
@@ -51,11 +53,17 @@ fun VoiceNotePlayer(
     onLongPress: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val playback by VoicePlaybackController.state.collectAsState()
-    val isThisActive = playback.activePath == path
-    val isPlaying = isThisActive && playback.isPlaying
-    val isError = playback.errorPath == path
-    val progress = if (isThisActive) playback.progress else 0f
+    // Scope collection to this note's path so playing one voice note doesn't recompose every other visible card 12.5x/sec.
+    val playbackFlow = remember(path) {
+        VoicePlaybackController.state
+            .map { st -> if (st.activePath == path || st.errorPath == path) st else null }
+            .distinctUntilChanged()
+    }
+    val playback by playbackFlow.collectAsState(initial = null)
+    val isThisActive = playback?.activePath == path
+    val isPlaying = isThisActive && (playback?.isPlaying == true)
+    val isError = playback?.errorPath == path
+    val progress = if (isThisActive) (playback?.progress ?: 0f) else 0f
 
     var durationMs by remember(path) { mutableStateOf(VoicePlaybackController.cachedDurationMs(path)) }
     LaunchedEffect(path) {
@@ -65,7 +73,8 @@ fun VoiceNotePlayer(
             }
         }
     }
-    val effectiveDurationMs = if (isThisActive && playback.durationMs > 0) playback.durationMs else durationMs
+    val activeDuration = playback?.durationMs ?: 0
+    val effectiveDurationMs = if (isThisActive && activeDuration > 0) activeDuration else durationMs
 
     val paper = LocalPaperBubbleStyle.current
     val palette = LocalPaperPalette.current

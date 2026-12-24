@@ -474,9 +474,11 @@ class MessageManager(private val state: ChatState) {
      */
     fun removeMessageByIdIfOwnedBy(messageID: String, authenticatedPeerId: String): String? {
         if (authenticatedPeerId.isBlank()) return null
+        val authCanonical = com.bitchat.android.services.ContactDirectory.canonicalConversationId(authenticatedPeerId)
         fun matchesOwner(msg: BitchatMessage): Boolean {
             val owner = msg.senderPeerID ?: return false
-            return owner.equals(authenticatedPeerId, ignoreCase = true)
+            return owner.equals(authenticatedPeerId, ignoreCase = true) ||
+                owner.equals(authCanonical, ignoreCase = true)
         }
         var found: BitchatMessage? = state.getMessagesValue().firstOrNull {
             (it.id == messageID || it.wireMessageID == messageID) && matchesOwner(it)

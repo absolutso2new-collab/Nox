@@ -784,8 +784,16 @@ class MessageRouter private constructor(
             Log.d(TAG, "Routing READ via mesh to ${meshTarget.take(8)}… id=${receipt.originalMessageID.take(8)}…")
             mesh.sendReadReceipt(receipt.originalMessageID, meshTarget, mesh.getPeerNicknames()[meshTarget] ?: mesh.myPeerID)
         } else if (!isStandardNip17PlaintextPeer(toPeerID, resolution.conversationID)) {
-            Log.d(TAG, "Routing READ via Nostr to ${toPeerID.take(8)}… id=${receipt.originalMessageID.take(8)}…")
-            nostr.sendReadReceipt(receipt, nostrTarget)
+            if (hasNostrRoute(nostrTarget)) {
+                Log.d(TAG, "Routing READ via Nostr to ${toPeerID.take(8)}… id=${receipt.originalMessageID.take(8)}…")
+                nostr.sendReadReceipt(receipt, nostrTarget)
+            } else {
+                val accountPubkey = resolveAccountDmPubkey(resolution.conversationID, toPeerID)
+                val senderId = if (accountPubkey != null) runCatching { NostrIdentityBridge.getCurrentNostrIdentity(context) }.getOrNull() else null
+                if (accountPubkey != null && senderId != null) {
+                    nostr.sendReadReceiptAccount(receipt.originalMessageID, accountPubkey, senderId)
+                }
+            }
         }
     }
 
@@ -803,8 +811,17 @@ class MessageRouter private constructor(
         val resolution = ContactDirectory.resolve(toPeerID)
         if (isStandardNip17PlaintextPeer(toPeerID, resolution.conversationID)) return
         val meshTarget = resolution.meshPeerID ?: toPeerID.takeIf { ContactIdentityResolver.isMeshPeerId(it) }
+        val nostrTarget = resolution.noiseKeyHex ?: toPeerID
         if (!(meshTarget != null && (mesh.getPeerInfo(meshTarget)?.isConnected == true) && mesh.hasEstablishedSession(meshTarget))) {
-            nostr.sendDeliveryAck(messageID, resolution.noiseKeyHex ?: toPeerID)
+            if (hasNostrRoute(nostrTarget)) {
+                nostr.sendDeliveryAck(messageID, nostrTarget)
+            } else {
+                val accountPubkey = resolveAccountDmPubkey(resolution.conversationID, toPeerID)
+                val senderId = if (accountPubkey != null) runCatching { NostrIdentityBridge.getCurrentNostrIdentity(context) }.getOrNull() else null
+                if (accountPubkey != null && senderId != null) {
+                    nostr.sendDeliveryAckAccount(messageID, accountPubkey, senderId)
+                }
+            }
         }
     }
 

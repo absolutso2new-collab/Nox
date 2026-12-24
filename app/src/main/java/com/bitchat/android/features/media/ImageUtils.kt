@@ -54,8 +54,17 @@ object ImageUtils {
             }
             val dir = File(context.filesDir, "images/outgoing").apply { mkdirs() }
             val outFile = File(dir, "img_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.jpg")
-            FileOutputStream(outFile).use { fos ->
-                toSave.compress(Bitmap.CompressFormat.JPEG, quality, fos)
+            val ok = try {
+                FileOutputStream(outFile).use { fos ->
+                    toSave.compress(Bitmap.CompressFormat.JPEG, quality, fos)
+                }
+            } catch (t: Throwable) {
+                runCatching { outFile.delete() }
+                throw t
+            }
+            if (!ok || !outFile.isFile || outFile.length() <= 0L) {
+                runCatching { outFile.delete() }
+                return null
             }
             rememberImageBounds(outFile.absolutePath, toSave.width, toSave.height)
             outFile.absolutePath
@@ -101,8 +110,17 @@ object ImageUtils {
             }
             val dir = File(context.filesDir, "images/outgoing").apply { mkdirs() }
             val outFile = File(dir, "img_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.jpg")
-            FileOutputStream(outFile).use { fos ->
-                toSave.compress(Bitmap.CompressFormat.JPEG, quality, fos)
+            val ok = try {
+                FileOutputStream(outFile).use { fos ->
+                    toSave.compress(Bitmap.CompressFormat.JPEG, quality, fos)
+                }
+            } catch (t: Throwable) {
+                runCatching { outFile.delete() }
+                throw t
+            }
+            if (!ok || !outFile.isFile || outFile.length() <= 0L) {
+                runCatching { outFile.delete() }
+                return null
             }
             rememberImageBounds(outFile.absolutePath, toSave.width, toSave.height)
             outFile.absolutePath
@@ -118,7 +136,7 @@ object ImageUtils {
     }
 
     private fun flattenAlphaOnWhite(src: Bitmap): Bitmap {
-        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.RGB_565)
+        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
         canvas.drawColor(Color.WHITE)
         canvas.drawBitmap(src, 0f, 0f, null)
@@ -259,7 +277,8 @@ object ImageUtils {
             val options = BitmapFactory.Options().apply {
                 inSampleSize = bitmapInSampleSize(bounds.outWidth, bounds.outHeight, reqWidth, reqHeight)
             }
-            BitmapFactory.decodeFile(path, options)
+            val raw = BitmapFactory.decodeFile(path, options) ?: return@runCatching null
+            applyExifOrientation(raw, getExifOrientation(path))
         }.getOrNull() ?: return null
         chatThumbnailCache.put(key, decoded)
         return decoded
@@ -289,9 +308,15 @@ object ImageUtils {
         }.getOrNull()
     }
 
-    fun loadBitmapWithExifOrientation(path: String): Bitmap? {
+    fun loadBitmapWithExifOrientation(path: String, maxDim: Int = 2048): Bitmap? {
         return try {
-            val base = BitmapFactory.decodeFile(path) ?: return null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+            }
+            val base = BitmapFactory.decodeFile(path, opts) ?: return null
             val orientation = getExifOrientation(path)
             applyExifOrientation(base, orientation)
         } catch (t: Throwable) {

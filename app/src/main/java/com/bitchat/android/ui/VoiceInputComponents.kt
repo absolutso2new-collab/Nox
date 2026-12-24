@@ -111,6 +111,7 @@ fun VoiceRecordButton(
 
     val scope = rememberCoroutineScope()
     var ampJob by remember { mutableStateOf<Job?>(null) }
+    var activeStartJob by remember { mutableStateOf<Job?>(null) }
 
     // Ensure latest callbacks are used inside gesture coroutine
     val latestOnStart = rememberUpdatedState(onStart)
@@ -143,12 +144,15 @@ fun VoiceRecordButton(
             if (isCapturing) {
                 isCapturing = false
                 val recToStop = recorder
+                val pendingStart = activeStartJob
                 recorder = null
+                activeStartJob = null
                 recordedFilePath = null
                 latestOnTrackFinger.value(null)
                 latestOnCancel.value()
                 if (recToStop != null) {
                     kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+                        runCatching { pendingStart?.join() }
                         runCatching { recToStop.stop(canceled = true) }
                     }
                 }
@@ -219,8 +223,9 @@ fun VoiceRecordButton(
 
                     com.bitchat.android.ui.media.VoicePlaybackController.pause()
                     val rec = latestRecorderFactory.value?.invoke() ?: VoiceRecorder(context)
-                    var gestureReleased = false
-                    var gestureCanceled = false
+                    val gestureReleased = java.util.concurrent.atomic.AtomicBoolean(false)
+                    val gestureCanceled = java.util.concurrent.atomic.AtomicBoolean(false)
+                    val stopHandled = java.util.concurrent.atomic.AtomicBoolean(false)
                     isCapturing = true
                     recorder = rec
                     recordingStart = System.currentTimeMillis()
@@ -230,38 +235,44 @@ fun VoiceRecordButton(
                         val startedFile = runCatching { rec.start() }.getOrNull()
                         if (startedFile == null) {
                             runCatching { rec.stop(canceled = true) }
-                            withContext(Dispatchers.Main.immediate) {
-                                if (recorder === rec) {
-                                    isCapturing = false
-                                    recorder = null
-                                    recordedFilePath = null
+                            if (stopHandled.compareAndSet(false, true)) {
+                                withContext(Dispatchers.Main.immediate) {
+                                    if (recorder === rec) {
+                                        isCapturing = false
+                                        recorder = null
+                                        recordedFilePath = null
+                                    }
+                                    latestOnCancel.value()
                                 }
-                                latestOnCancel.value()
                             }
                             return@launch
                         }
-                        if (gestureReleased) {
-                            val file = runCatching { rec.stop(canceled = gestureCanceled) }.getOrNull()
-                            val path = file?.absolutePath ?: startedFile.absolutePath.takeIf { File(it).isFile }
-                            if (gestureCanceled) {
-                                path?.let { runCatching { File(it).delete() } }
-                            }
-                            withContext(Dispatchers.Main.immediate) {
-                                if (recorder === rec) {
-                                    isCapturing = false
-                                    recorder = null
-                                    recordedFilePath = null
+                        if (gestureReleased.get()) {
+                            if (stopHandled.compareAndSet(false, true)) {
+                                val wasCanceled = gestureCanceled.get()
+                                val file = runCatching { rec.stop(canceled = wasCanceled) }.getOrNull()
+                                val path = file?.absolutePath ?: startedFile.absolutePath.takeIf { File(it).isFile }
+                                if (wasCanceled) {
+                                    path?.let { runCatching { File(it).delete() } }
                                 }
-                                if (gestureCanceled || path.isNullOrBlank()) {
-                                    latestOnCancel.value()
-                                } else {
-                                    buzz()
-                                    latestOnFinish.value(path)
+                                withContext(Dispatchers.Main.immediate) {
+                                    if (recorder === rec) {
+                                        isCapturing = false
+                                        recorder = null
+                                        recordedFilePath = null
+                                    }
+                                    if (wasCanceled || path.isNullOrBlank()) {
+                                        latestOnCancel.value()
+                                    } else {
+                                        buzz()
+                                        latestOnFinish.value(path)
+                                    }
                                 }
                             }
                             return@launch
                         }
                         withContext(Dispatchers.Main.immediate) {
+                            if (!isCapturing || recorder !== rec) return@withContext
                             recordedFilePath = startedFile.absolutePath
                             recordingStart = System.currentTimeMillis()
                             ampJob?.cancel()
@@ -272,7 +283,7 @@ fun VoiceRecordButton(
                                         (System.currentTimeMillis() - recordingStart).coerceAtLeast(0L)
                                     latestOnAmplitude.value(amp, elapsed)
 
-                                    if (elapsed >= MaxRecordingMs && isCapturing && recorder === rec) {
+                                    if (elapsed >= MaxRecordingMs && isCapturing && recorder === rec && stopHandled.compareAndSet(false, true)) {
                                         isCapturing = false
                                         recorder = null
                                         val fallbackPath = recordedFilePath
@@ -295,6 +306,7 @@ fun VoiceRecordButton(
                             }
                         }
                     }
+                    activeStartJob = startJob
 
                     // Track the finger in root coordinates until it lifts, so the composer can
                     // run the magnetic slide-to-cancel target. A cancelled pointer (stolen by a
@@ -313,22 +325,24 @@ fun VoiceRecordButton(
                     // The verdict is computed from the final pointer coordinate directly —
                     // reading recomposed state here could be one frame stale.
                     val cancel = finalPos?.let { latestShouldCancel.value(it) } == true
-                    gestureCanceled = cancel
+                    gestureCanceled.set(cancel)
                     latestOnTrackFinger.value(null)
                     if (isCapturing && !cancel) {
                         withTimeoutOrNull(ReleaseTailMs) { awaitPointerEvent() }
                     }
-                    gestureReleased = true
+                    gestureReleased.set(true)
                     if (isCapturing && recorder === rec) {
                         val recToStop = rec
                         isCapturing = false
                         recorder = null
+                        activeStartJob = null
                         val fallbackPath = recordedFilePath
                         recordedFilePath = null
                         ampJob?.cancel()
                         ampJob = null
                         scope.launch(ioDispatcher) {
                             startJob.join()
+                            if (!stopHandled.compareAndSet(false, true)) return@launch
                             val path = runCatching {
                                 val file = recToStop.stop(canceled = cancel)
                                 val resolved = file?.absolutePath ?: fallbackPath?.takeIf { File(it).isFile }

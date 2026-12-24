@@ -133,8 +133,8 @@ private fun WaveformCanvas(
     val currentOnSeek by rememberUpdatedState(onSeek)
     val currentOnLongPress by rememberUpdatedState(onLongPress)
     val haptic = LocalHapticFeedback.current
-    val seekModifier = if (onSeek != null) {
-        modifier.pointerInput(haptic, onLongPress != null) {
+    val seekModifier = if (onSeek != null || onLongPress != null) {
+        modifier.pointerInput(haptic, onSeek != null, onLongPress != null) {
             detectTapGestures(
                 // Taking the taps takes the holds too, so the message's menu is opened from here.
                 onLongPress = if (onLongPress != null) {
@@ -145,10 +145,13 @@ private fun WaveformCanvas(
                 } else {
                     null
                 },
-                onTap = { offset ->
-                    // Calculate the seek position as a fraction (0.0 to 1.0)
-                    val position = offset.x / size.width.toFloat()
-                    currentOnSeek?.invoke(position.coerceIn(0f, 1f))
+                onTap = if (onSeek != null) {
+                    { offset ->
+                        val position = offset.x / size.width.toFloat()
+                        currentOnSeek?.invoke(position.coerceIn(0f, 1f))
+                    }
+                } else {
+                    null
                 }
             )
         }

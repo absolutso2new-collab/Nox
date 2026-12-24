@@ -39,6 +39,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.LocationManager
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.zIndex
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -142,14 +148,15 @@ class GeohashPickerActivity : OrientationAwareActivity() {
     }
 
     override fun onStop() {
-        if (!com.bitchat.android.panic.StartupWipe.isIncompleteOnLaunch) {
-            activityMonitor.stop()
-        }
+        runCatching { activityMonitor.stop() }
         super.onStop()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(false)
+        }
         enableEdgeToEdge()
         if (com.bitchat.android.panic.StartupWipe.isIncompleteOnLaunch) {
             finish()
@@ -294,10 +301,10 @@ class GeohashPickerActivity : OrientationAwareActivity() {
 
                 val entry = remember { GeohashEntry() }
                 val focusManager = LocalFocusManager.current
-                var placeQuery by remember { mutableStateOf("") }
-                var showGeohashHelp by remember { mutableStateOf(false) }
+                var placeQuery by rememberSaveable { mutableStateOf("") }
+                var showGeohashHelp by rememberSaveable { mutableStateOf(false) }
                 val searchMatches = remember(placeQuery, cities) {
-                    OfflinePlaceIndex.search(placeQuery, cities, limit = 6)
+                    OfflinePlaceIndex.search(placeQuery, cities, limit = 8)
                 }
 
                 /** For every move of the map that does not come from the text field. */
@@ -306,16 +313,24 @@ class GeohashPickerActivity : OrientationAwareActivity() {
                     focusManager.clearFocus()
                 }
 
+                fun safeZoomForPrecision(precision: Int): Float =
+                    if (globeState.baseRadiusPx > 0f && globeState.screenMinPx > 0f) {
+                        GlobeMath.zoomForPrecision(precision, globeState.baseRadiusPx, globeState.screenMinPx)
+                    } else {
+                        globeState.zoom.takeIf { it.isFinite() && it > 0f } ?: GlobeMath.MIN_ZOOM
+                    }
+
                 fun flyToPlace(place: OfflinePlace) {
                     placeQuery = ""
                     cluster = null
                     leaveField()
-                    val zoom = GlobeMath.zoomForPrecision(
-                        place.precision,
-                        globeState.baseRadiusPx,
-                        globeState.screenMinPx
-                    )
-                    globeState.animateTo(place.lat, place.lon, zoom, place.precision, durationMs = 750)
+                    globeState.animateTo(place.lat, place.lon, safeZoomForPrecision(place.precision), place.precision, durationMs = 750)
+                }
+
+                fun animateToCoarseCoords(lat: Double, lon: Double) {
+                    val coarseGh = Geohash.encode(lat, lon, 5)
+                    val (cLat, cLon) = Geohash.decodeToCenter(coarseGh)
+                    globeState.animateTo(cLat, cLon, safeZoomForPrecision(5), 5, durationMs = 750)
                 }
 
                 @SuppressLint("MissingPermission")
@@ -323,10 +338,10 @@ class GeohashPickerActivity : OrientationAwareActivity() {
                     leaveField()
                     cluster = null
                     val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+                    // Strictly local GPS/PASSIVE providers only (never NETWORK_PROVIDER / Google Location).
                     val providers = listOf(
                         LocationManager.GPS_PROVIDER,
-                        LocationManager.PASSIVE_PROVIDER,
-                        LocationManager.NETWORK_PROVIDER
+                        LocationManager.PASSIVE_PROVIDER
                     )
                     var bestLoc: android.location.Location? = null
                     if (lm != null) {
@@ -337,25 +352,40 @@ class GeohashPickerActivity : OrientationAwareActivity() {
                             }
                         }
                     }
-                    val targetCoords: Pair<Double, Double>? = if (bestLoc != null) {
-                        // Coarsen locally to precision 5 (~5 km) so exact GPS is never exposed.
-                        val coarseGh = Geohash.encode(bestLoc.latitude, bestLoc.longitude, 5)
-                        Geohash.decodeToCenter(coarseGh)
-                    } else {
-                        val existingChannels = LocationChannelManager.getInstance(context.applicationContext)
-                            .availableChannels.value
-                        val ch = existingChannels?.firstOrNull { it.geohash.length == 5 }
-                            ?: existingChannels?.maxByOrNull { it.geohash.length }
-                        ch?.let { runCatching { Geohash.decodeToCenter(it.geohash) }.getOrNull() }
+                    if (bestLoc != null) {
+                        animateToCoarseCoords(bestLoc.latitude, bestLoc.longitude)
+                        return
                     }
-
-                    if (targetCoords != null) {
-                        val zoom = GlobeMath.zoomForPrecision(5, globeState.baseRadiusPx, globeState.screenMinPx)
-                        globeState.animateTo(targetCoords.first, targetCoords.second, zoom, 5, durationMs = 750)
+                    val existingChannels = LocationChannelManager.getInstance(context.applicationContext)
+                        .availableChannels.value
+                    val ch = existingChannels.firstOrNull { it.geohash.length == 5 }
+                        ?: existingChannels.maxByOrNull { it.geohash.length }
+                    val fallbackCoords = ch?.let { runCatching { Geohash.decodeToCenter(it.geohash) }.getOrNull() }
+                    if (fallbackCoords != null) {
+                        globeState.animateTo(fallbackCoords.first, fallbackCoords.second, safeZoomForPrecision(5), 5, durationMs = 750)
+                        return
+                    }
+                    if (lm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                        runCatching { lm.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false)
+                    ) {
+                        Toast.makeText(context, "Определяю координаты по GPS…", Toast.LENGTH_SHORT).show()
+                        runCatching {
+                            lm.getCurrentLocation(
+                                LocationManager.GPS_PROVIDER,
+                                null,
+                                context.mainExecutor
+                            ) { loc ->
+                                if (loc != null) {
+                                    animateToCoarseCoords(loc.latitude, loc.longitude)
+                                } else {
+                                    Toast.makeText(context, "GPS-сигнал не найден — используй офлайн-поиск", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
                     } else {
                         Toast.makeText(
                             context,
-                            "Включи геолокацию на телефоне или найди свой город через поиск",
+                            "Включи GPS на телефоне или найди свой город через поиск",
                             Toast.LENGTH_SHORT
                         ).show()
                     }
@@ -395,8 +425,7 @@ class GeohashPickerActivity : OrientationAwareActivity() {
 
                 fun showOnMap(geohash: String) {
                     val (lat, lon) = Geohash.decodeToCenter(geohash)
-                    val zoom = GlobeMath.zoomForPrecision(geohash.length, globeState.baseRadiusPx, globeState.screenMinPx)
-                    globeState.animateTo(lat, lon, zoom, geohash.length, durationMs = 650)
+                    globeState.animateTo(lat, lon, safeZoomForPrecision(geohash.length), geohash.length, durationMs = 650)
                 }
 
                 fun focusChannel(geohash: String) {
@@ -464,9 +493,13 @@ class GeohashPickerActivity : OrientationAwareActivity() {
                         topBar = {
                             Column(
                                 modifier = Modifier
+                                    .zIndex(2f)
                                     .windowInsetsPadding(WindowInsets.pageTop)
                                     .padding(horizontal = 16.dp, vertical = (PageHeaderHeight - ControlSize) / 2)
-                                    .onGloballyPositioned { chromeBounds["top"] = it.boundsInRoot() },
+                                    .onGloballyPositioned {
+                                        val b = it.boundsInRoot()
+                                        if (chromeBounds["top"] != b) chromeBounds["top"] = b
+                                    },
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 PickerTopBar(
@@ -478,7 +511,8 @@ class GeohashPickerActivity : OrientationAwareActivity() {
                                     query = placeQuery,
                                     matches = searchMatches,
                                     onQueryChange = { placeQuery = it },
-                                    onSelectPlace = ::flyToPlace
+                                    onSelectPlace = ::flyToPlace,
+                                    onClearFocus = { focusManager.clearFocus() }
                                 )
                             }
                         },
@@ -508,16 +542,25 @@ class GeohashPickerActivity : OrientationAwareActivity() {
                                 },
                                 modifier = Modifier
                                     .padding(end = 16.dp)
-                                    .onGloballyPositioned { chromeBounds["zoom"] = it.boundsInRoot() }
+                                    .onGloballyPositioned {
+                                        val b = it.boundsInRoot()
+                                        if (chromeBounds["zoom"] != b) chromeBounds["zoom"] = b
+                                    }
                             )
                         },
                         card = {
+                            if (placeQuery.trim().length >= 2) {
+                                Spacer(Modifier.size(0.dp))
+                            } else {
                             PickerCard(
                                 modifier = Modifier
                                     .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
                                     .padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
                                     .widthIn(max = 520.dp)
-                                    .onGloballyPositioned { chromeBounds["bottom"] = it.boundsInRoot() }
+                                    .onGloballyPositioned {
+                                        val b = it.boundsInRoot()
+                                        if (chromeBounds["bottom"] != b) chromeBounds["bottom"] = b
+                                    }
                             ) {
                                 AnimatedContent(
                                     targetState = cluster,
@@ -539,13 +582,16 @@ class GeohashPickerActivity : OrientationAwareActivity() {
                                             onDismiss = { cluster = null }
                                         )
                                     } else {
+                                        val selGh = globeState.selectedGeohash
+                                        val selChannel = remember(activity, selGh) { activity.activityWithin(selGh) }
+                                        val selBusiest = remember(activity, selGh) { busiestInside(activity, selGh) }
                                         SelectionSummary(
                                             entry = entry,
-                                            geohash = globeState.selectedGeohash,
+                                            geohash = selGh,
                                             level = geohashLevelForLength(globeState.precision),
                                             coverage = geohashCoverage(globeState.precision),
-                                            channel = activity.activityWithin(globeState.selectedGeohash),
-                                            busiestInside = busiestInside(activity, globeState.selectedGeohash)
+                                            channel = selChannel,
+                                            busiestInside = selBusiest
                                                     .takeUnless { typing && isShortScreen },
                                             colors = activityColors,
                                             onTeleport = ::join,
@@ -559,6 +605,7 @@ class GeohashPickerActivity : OrientationAwareActivity() {
                                     visible = !hasInteracted && !typing,
                                     showTapHint = activity.channels.isNotEmpty()
                                 )
+                            }
                             }
                         }
                     )
@@ -682,15 +729,15 @@ private fun LiveActivityChip(
         GeohashActivityMonitor.Status.CONNECTING -> palette.inkFaint
         GeohashActivityMonitor.Status.OFFLINE -> palette.accentRed
     }
-    val breathe = if (status != GeohashActivityMonitor.Status.OFFLINE) {
+    val breatheState = if (status != GeohashActivityMonitor.Status.OFFLINE) {
         rememberInfiniteTransition(label = "liveDot").animateFloat(
             initialValue = 0.35f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse),
             label = "liveDotAlpha"
-        ).value
+        )
     } else {
-        1f
+        null
     }
     val description = stringResource(R.string.cd_globe_activity, snapshot.activeChats, snapshot.totalOnline)
     ChromeSurface(
@@ -707,7 +754,7 @@ private fun LiveActivityChip(
             Box(
                 Modifier
                     .size(8.dp)
-                    .alpha(if (status == GeohashActivityMonitor.Status.OFFLINE) 1f else breathe)
+                    .graphicsLayer { alpha = breatheState?.value ?: 1f }
                     .background(dotColor, CircleShape)
             )
             MonoLabel(
@@ -754,7 +801,8 @@ private fun OfflinePlaceSearchBar(
     query: String,
     matches: List<OfflinePlace>,
     onQueryChange: (String) -> Unit,
-    onSelectPlace: (OfflinePlace) -> Unit
+    onSelectPlace: (OfflinePlace) -> Unit,
+    onClearFocus: () -> Unit
 ) {
     val palette = LocalPaperPalette.current
     Column(
@@ -790,10 +838,13 @@ private fun OfflinePlaceSearchBar(
                         imeAction = ImeAction.Search
                     ),
                     keyboardActions = KeyboardActions(
-                        onSearch = { matches.firstOrNull()?.let(onSelectPlace) }
+                        onSearch = {
+                            val first = matches.firstOrNull()
+                            if (first != null) onSelectPlace(first) else onClearFocus()
+                        }
                     ),
                     decorationBox = { field ->
-                        Box(Modifier.weight(1f)) {
+                        Box(Modifier.fillMaxWidth()) {
                             if (query.isEmpty()) {
                                 Text(
                                     text = "Поиск города или республики (офлайн)…",
@@ -823,42 +874,58 @@ private fun OfflinePlaceSearchBar(
                 }
             }
         }
-        if (matches.isNotEmpty()) {
+        if (query.trim().length >= 2) {
             ChromeSurface(shape = PaperShapes.CardSmall) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    matches.forEachIndexed { idx, place ->
-                        if (idx > 0) PaperDivider(startInset = 14.dp)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSelectPlace(place) }
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = place.name,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium,
-                                    color = palette.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = place.region,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = palette.inkMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                if (matches.isEmpty()) {
+                    Text(
+                        text = "Город или регион не найден — попробуй другой вариант или введи геохеш ниже",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.inkMuted,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 260.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        matches.forEachIndexed { idx, place ->
+                            if (idx > 0) PaperDivider(startInset = 14.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectPlace(place) }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = place.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = palette.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = place.region,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.inkMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Icon(
+                                    PaperIcons.ArrowRight,
+                                    contentDescription = null,
+                                    tint = palette.inkFaint,
+                                    modifier = Modifier.size(15.dp)
                                 )
                             }
-                            Icon(
-                                PaperIcons.ArrowRight,
-                                contentDescription = null,
-                                tint = palette.inkFaint,
-                                modifier = Modifier.size(15.dp)
-                            )
                         }
                     }
                 }
@@ -1057,8 +1124,8 @@ private fun SelectionSummary(
                         icon = PaperIcons.Info,
                         contentDescription = "Что значат уровни и код",
                         onClick = onShowHelp,
-                        size = 24.dp,
-                        iconSize = 14.dp,
+                        size = 36.dp,
+                        iconSize = 16.dp,
                         elevated = false,
                         container = palette.sunken
                     )

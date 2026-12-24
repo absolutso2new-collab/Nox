@@ -86,6 +86,8 @@ class NotificationManager(
         const val EXTRA_PEER_ID = "peer_id"
         const val EXTRA_SENDER_NICKNAME = "sender_nickname"
         const val EXTRA_GEOHASH = "geohash"
+        internal const val EXTRA_INTERNAL_TOKEN = "nox_internal_launch_token"
+        internal val INTERNAL_LAUNCH_TOKEN: String = java.util.UUID.randomUUID().toString()
         const val ACTION_REPLY_TO_CONVERSATION =
             "com.bitchat.android.action.REPLY_TO_CONVERSATION"
         const val ACTION_MARK_CONVERSATION_READ =
@@ -379,6 +381,7 @@ class NotificationManager(
 
         // Create intent to open the specific private chat
         val intent = Intent(context, MainActivity::class.java).apply {
+            putExtra(EXTRA_INTERNAL_TOKEN, INTERNAL_LAUNCH_TOKEN)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_OPEN_PRIVATE_CHAT, true)
             putExtra(EXTRA_PEER_ID, senderPeerID)
@@ -586,6 +589,7 @@ class NotificationManager(
         }
 
         val intent = Intent(context, MainActivity::class.java).apply {
+            putExtra(EXTRA_INTERNAL_TOKEN, INTERNAL_LAUNCH_TOKEN)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_OPEN_PRIVATE_CHAT, true)
             putExtra(EXTRA_PEER_ID, conversationID)
@@ -651,6 +655,7 @@ class NotificationManager(
         }
 
         val intent = Intent(context, MainActivity::class.java).apply {
+            putExtra(EXTRA_INTERNAL_TOKEN, INTERNAL_LAUNCH_TOKEN)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_OPEN_PRIVATE_CHAT, true)
             putExtra(EXTRA_OPEN_CREW_RADAR, true)
@@ -741,6 +746,7 @@ class NotificationManager(
     fun showGroupRemovedNotification(groupPeerID: String, groupName: String) {
         val conversationID = ContactDirectory.canonicalConversationId(groupPeerID)
         val intent = Intent(context, MainActivity::class.java).apply {
+            putExtra(EXTRA_INTERNAL_TOKEN, INTERNAL_LAUNCH_TOKEN)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val pendingIntent = PendingIntent.getActivity(
@@ -789,6 +795,7 @@ class NotificationManager(
         if (!shouldNotify) return
 
         val intent = Intent(context, MainActivity::class.java).apply {
+            putExtra(EXTRA_INTERNAL_TOKEN, INTERNAL_LAUNCH_TOKEN)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_OPEN_PRIVATE_CHAT, true)
             putExtra(EXTRA_PEER_ID, conversationID)
@@ -847,6 +854,7 @@ class NotificationManager(
         if (!shouldNotify) return
 
         val intent = Intent(context, MainActivity::class.java).apply {
+            putExtra(EXTRA_INTERNAL_TOKEN, INTERNAL_LAUNCH_TOKEN)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_OPEN_PRIVATE_CHAT, true)
             putExtra(EXTRA_PEER_ID, canonicalID)
@@ -905,6 +913,7 @@ class NotificationManager(
         }
 
         val intent = Intent(context, MainActivity::class.java).apply {
+            putExtra(EXTRA_INTERNAL_TOKEN, INTERNAL_LAUNCH_TOKEN)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_OPEN_PLACE_FEED, true)
         }
@@ -954,6 +963,7 @@ class NotificationManager(
 
     fun showVerificationNotification(title: String, body: String, peerID: String? = null) {
         val intent = Intent(context, MainActivity::class.java).apply {
+            putExtra(EXTRA_INTERNAL_TOKEN, INTERNAL_LAUNCH_TOKEN)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             if (peerID != null) {
                 putExtra(EXTRA_OPEN_PRIVATE_CHAT, true)
@@ -993,6 +1003,7 @@ class NotificationManager(
         val senderCount = pendingNotifications.size
 
         val intent = Intent(context, MainActivity::class.java).apply {
+            putExtra(EXTRA_INTERNAL_TOKEN, INTERNAL_LAUNCH_TOKEN)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
 
@@ -1148,6 +1159,7 @@ class NotificationManager(
 
         // Create intent to open the specific geohash chat
         val intent = Intent(context, MainActivity::class.java).apply {
+            putExtra(EXTRA_INTERNAL_TOKEN, INTERNAL_LAUNCH_TOKEN)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_OPEN_GEOHASH_CHAT, true)
             putExtra(EXTRA_GEOHASH, geohash)
@@ -1262,6 +1274,7 @@ class NotificationManager(
         val totalAttention = totalMentions + totalReplies
 
         val intent = Intent(context, MainActivity::class.java).apply {
+            putExtra(EXTRA_INTERNAL_TOKEN, INTERNAL_LAUNCH_TOKEN)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
 
@@ -1417,6 +1430,7 @@ class NotificationManager(
 
         // Create intent to open the mesh chat (no specific peer, just main chat)
         val intent = Intent(context, MainActivity::class.java).apply {
+            putExtra(EXTRA_INTERNAL_TOKEN, INTERNAL_LAUNCH_TOKEN)
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             // No specific chat to open, just bring the app to foreground
         }

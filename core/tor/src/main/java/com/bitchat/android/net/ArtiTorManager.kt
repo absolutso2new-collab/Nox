@@ -219,9 +219,6 @@ class ArtiTorManager internal constructor(
             }
             initialized = true
             resetNetworkConnections()
-            appScope.launch {
-                applyMode(application, savedMode)
-            }
 
             appScope.launch {
                 TorPreferenceManager.modeFlow.collect { mode ->
@@ -367,6 +364,9 @@ class ArtiTorManager internal constructor(
                 }
                 when (mode) {
                     TorMode.OFF -> {
+                        if (lifecycleState == LifecycleState.STOPPED && socksAddr == null && s.mode == TorMode.OFF && s.state == TorState.OFF) {
+                            return
+                        }
                         Log.i(TAG, "applyMode: OFF -> stopping tor")
                         lifecycleState = LifecycleState.STOPPING
                         _statusFlow.value = _statusFlow.value.copy(
@@ -400,6 +400,7 @@ class ArtiTorManager internal constructor(
                             currentSocksPort = DEFAULT_SOCKS_PORT
                         }
                         bindRetryAttempts = 0
+                        retryAttempts = 0
                         lifecycleState = LifecycleState.STARTING
                         socksAddr = InetSocketAddress("127.0.0.1", currentSocksPort)
                         _statusFlow.value = _statusFlow.value.copy(

@@ -85,9 +85,14 @@ fun AttachmentPickerButton(
         val callback = latestOnFileReady
         AttachmentIoScope.launch {
             val lan = NoxLanEngine.getInstance(appContext)
-            // Only send over Wi-Fi LAN to an explicitly matched direct peer (exact peerId, no 8-char prefix spoofing)
-            val matchedPeer = if (!toPeer.isNullOrBlank()) {
-                lan.peers.value.firstOrNull { it.peerId.equals(toPeer, ignoreCase = true) }
+            // Resolve canonical contact_<fp> to live 16-hex meshPeerID so Wi-Fi LAN matches in private chats
+            val resolvedMeshPeerId = if (!toPeer.isNullOrBlank()) {
+                com.bitchat.android.services.ContactDirectory.resolve(toPeer).meshPeerID ?: toPeer
+            } else {
+                null
+            }
+            val matchedPeer = if (!resolvedMeshPeerId.isNullOrBlank()) {
+                lan.peers.value.firstOrNull { it.peerId.equals(resolvedMeshPeerId, ignoreCase = true) }
             } else {
                 null
             }
@@ -96,7 +101,7 @@ fun AttachmentPickerButton(
                 withContext(Dispatchers.Main) {
                     Toast.makeText(appContext, "Шифрованная отправка по Wi-Fi LAN…", Toast.LENGTH_SHORT).show()
                 }
-                val result = lan.sendUriFile(matchedPeer, uri, expectedPeerId = toPeer!!) { sent, total ->
+                val result = lan.sendUriFile(matchedPeer, uri, expectedPeerId = resolvedMeshPeerId!!) { sent, total ->
                     val pct = if (total > 0L) ((sent * 100L) / total).toInt().coerceIn(0, 100) else 0
                     if (pct >= lastPct + 25 && pct < 100) {
                         lastPct = pct
@@ -221,6 +226,7 @@ fun AttachmentPickerButton(
             capturedImagePath = file.absolutePath
             takePictureLauncher.launch(uri)
         }.onFailure { err ->
+            capturedImagePath = null
             Toast.makeText(context, "Камера недоступна: ${err.message}", Toast.LENGTH_SHORT).show()
         }
     }
